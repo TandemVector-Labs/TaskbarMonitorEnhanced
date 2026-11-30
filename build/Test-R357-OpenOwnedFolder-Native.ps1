@@ -29,8 +29,9 @@ try{
     $cases=0
     foreach($folder in @($root,$logs)){
         $resolved=Invoke-Build $folder
-        if($resolved -cne $folder){
-            throw 'R357_ACCEPTED_CASE_NOT_CANONICAL'
+        $canonical=[IO.Path]::GetFullPath($folder).TrimEnd([char]'\',[char]'/')
+        if(![string]::Equals($resolved,$canonical,[StringComparison]::OrdinalIgnoreCase)){
+            throw ('R357_ACCEPTED_CASE_NOT_CANONICAL expected='+$canonical+' got='+$resolved)
         }
         $cases++
     }
