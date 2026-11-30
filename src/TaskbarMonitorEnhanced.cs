@@ -97,6 +97,13 @@ namespace TaskbarMonitorEnhanced
                 throw new UnauthorizedAccessException("Only the application data or Logs folder can be opened.");
             if(!Directory.Exists(folder))
                 throw new DirectoryNotFoundException("Requested application folder does not exist.");
+            // A junction/symlink can point outside the canonical string boundary.
+            // Reject reparse points on both the owned root and selected folder.
+            // This is a point-in-time check; concurrent directory replacement
+            // needs separate native-handle-based acceptance before release.
+            if((File.GetAttributes(root) & FileAttributes.ReparsePoint)!=0 ||
+               (File.GetAttributes(folder) & FileAttributes.ReparsePoint)!=0)
+                throw new UnauthorizedAccessException("Reparse-point folders are not permitted.");
 
             // Return an owned folder path, never an executable or a command line.
             return folder;
