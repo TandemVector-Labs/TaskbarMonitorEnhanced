@@ -75,12 +75,12 @@ namespace TaskbarMonitorEnhanced
         public static readonly string Log = Path.Combine(Logs, "tbme_csharp_" + DateTime.Now.ToString("yyyyMMdd") + ".log");
     }
 
-    // R357: launch only an existing application-owned directory through
-    // Windows ShellExecute's folder verb, never a user-influenced command line.
+    // R357: open only an owned folder through Shell.Application.Explore,
+    // never a user-influenced process command line.
     // The builder is intentionally side-effect-free for negative regression tests.
     internal static class OwnedFolderLauncher
     {
-        internal static ProcessStartInfo BuildInfo(string trustedRoot, string candidate)
+        internal static string ResolveOwnedDirectory(string trustedRoot, string candidate)
         {
             if(String.IsNullOrWhiteSpace(trustedRoot) || String.IsNullOrWhiteSpace(candidate))
                 throw new ArgumentException("Folder path is required.");
@@ -98,17 +98,28 @@ namespace TaskbarMonitorEnhanced
             if(!Directory.Exists(folder))
                 throw new DirectoryNotFoundException("Requested application folder does not exist.");
 
-            // FileName is a confirmed directory, not explorer.exe on PATH.
-            // Empty arguments prevent cmd.exe/Explorer switch interpretation.
-            return new ProcessStartInfo {
-                FileName=folder, Arguments=String.Empty,
-                Verb="open", UseShellExecute=true
-            };
+            // Return an owned folder path, never an executable or a command line.
+            return folder;
         }
 
         internal static void Open(string candidate)
         {
-            Process.Start(BuildInfo(AppPaths.Root,candidate));
+            string folder=ResolveOwnedDirectory(AppPaths.Root,candidate);
+            // IShellDispatch.Explore accepts a folder as a VARIANT; it does not
+            // construct or execute a process command line. The COM object is
+            // isolated to this user-initiated UI action.
+            Type shellType=Type.GetTypeFromProgID("Shell.Application",true);
+            object shell=Activator.CreateInstance(shellType);
+            try
+            {
+                shellType.InvokeMember("Explore",BindingFlags.InvokeMethod,null,
+                    shell,new object[]{folder});
+            }
+            finally
+            {
+                if(shell!=null && Marshal.IsComObject(shell))
+                    Marshal.FinalReleaseComObject(shell);
+            }
         }
     }
 

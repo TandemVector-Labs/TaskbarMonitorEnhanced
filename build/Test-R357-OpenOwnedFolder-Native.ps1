@@ -11,8 +11,9 @@ if(!(Test-Path -LiteralPath $Executable -PathType Leaf)){
 $assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Executable).Path)
 $type=$assembly.GetType('TaskbarMonitorEnhanced.OwnedFolderLauncher',$true)
 $flags=[Reflection.BindingFlags]'Static,NonPublic'
-$build=$type.GetMethod('BuildInfo',$flags)
+$build=$type.GetMethod('ResolveOwnedDirectory',$flags)
 if($null -eq $build){throw 'R357_BUILDER_MISSING'}
+if($null -eq [Type]::GetTypeFromProgID('Shell.Application',$false)){throw 'R357_SHELL_COM_UNAVAILABLE'}
 function Invoke-Build($candidate){
     $inputs=New-Object 'object[]' 2
     $inputs[0]=$root.PSObject.BaseObject
@@ -27,16 +28,16 @@ try{
     [IO.Directory]::CreateDirectory($outside)|Out-Null
     $cases=0
     foreach($folder in @($root,$logs)){
-        $psi=Invoke-Build $folder
-        if($psi.FileName -cne $folder -or $psi.Arguments -ne '' -or
-           !$psi.UseShellExecute -or $psi.Verb -cne 'open'){
-            throw 'R357_ACCEPTED_CASE_USES_COMMAND_LINE'
+        $resolved=Invoke-Build $folder
+        if($resolved -cne $folder){
+            throw 'R357_ACCEPTED_CASE_NOT_CANONICAL'
         }
         $cases++
     }
     $file=Join-Path $root 'cmd.exe'
     [IO.File]::WriteAllText($file,'not executable')
     $invalid=@(
+        $null,'',
         $outside,(Join-Path $root '..\outside'),(Join-Path $logs 'child'),
         (Join-Path $root 'Logs&calc'),$file,
         'cmd.exe','..\Logs','\\server\share\folder','\\?\C:\Temp',
@@ -58,7 +59,7 @@ try{
         if(!$rejected){throw ('R357_UNSAFE_CASE_ACCEPTED='+$candidate)}
         $cases++
     }
-    'R357_FOLDER_SHELL_OPEN_NO_ARGUMENTS_PASS Cases='+$cases
+    'R357_FOLDER_COM_EXPLORE_NO_COMMAND_LINE_PASS Cases='+$cases
 }finally{
     Remove-Item -LiteralPath $root,$outside -Recurse -Force -ErrorAction SilentlyContinue
 }
