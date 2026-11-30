@@ -102,6 +102,35 @@ try{
             }
         }
     }
+    # The literal Root/Logs attributes can be clean despite an ancestor
+    # junction. Exercise both accepted-folder choices through that parent.
+    $realParent=Join-Path $outside 'RealParent'
+    $ownedApp=Join-Path $realParent 'OwnedApp'
+    [IO.Directory]::CreateDirectory((Join-Path $ownedApp 'Logs'))|Out-Null
+    $ancestorLink=Join-Path $outside 'LinkedParent'
+    try{
+        New-Item -ItemType Junction -Path $ancestorLink -Target $realParent|Out-Null
+        if(([IO.File]::GetAttributes($ancestorLink) -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+            throw 'R357_ANCESTOR_JUNCTION_FIXTURE_INVALID'
+        }
+        $linkedRoot=Join-Path $ancestorLink 'OwnedApp'
+        $linkedLogs=Join-Path $linkedRoot 'Logs'
+        if(([IO.File]::GetAttributes($linkedRoot) -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+           ([IO.File]::GetAttributes($linkedLogs) -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+            throw 'R357_ANCESTOR_REGRESSION_FIXTURE_NOT_DISTINGUISHING'
+        }
+        Reject-Reparse 'ANCESTOR_ROOT_JUNCTION' $linkedRoot $linkedRoot
+        $cases++
+        Reject-Reparse 'ANCESTOR_LOGS_JUNCTION' $linkedRoot $linkedLogs
+        $cases++
+    }finally{
+        if(Test-Path -LiteralPath $ancestorLink){
+            if(([IO.File]::GetAttributes($ancestorLink) -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+                throw 'R357_NON_JUNCTION_AT_ANCESTOR_CLEANUP'
+            }
+            [IO.Directory]::Delete($ancestorLink)
+        }
+    }
     'R357_FOLDER_COM_EXPLORE_NO_COMMAND_LINE_PASS Cases='+$cases
 }finally{
     Remove-Item -LiteralPath $root,$outside -Recurse -Force -ErrorAction SilentlyContinue

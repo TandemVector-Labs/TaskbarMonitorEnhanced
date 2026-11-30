@@ -101,12 +101,29 @@ namespace TaskbarMonitorEnhanced
             // Reject reparse points on both the owned root and selected folder.
             // This is a point-in-time check; concurrent directory replacement
             // needs separate native-handle-based acceptance before release.
-            if((File.GetAttributes(root) & FileAttributes.ReparsePoint)!=0 ||
-               (File.GetAttributes(folder) & FileAttributes.ReparsePoint)!=0)
-                throw new UnauthorizedAccessException("Reparse-point folders are not permitted.");
+            RejectReparseAncestors(root);
+            RejectReparseAncestors(folder);
 
             // Return an owned folder path, never an executable or a command line.
             return folder;
+        }
+
+        // Adapted from the existing QA installer CheckRootAncestorsNoReparse
+        // guard: a clean Root/Logs can still be reached THROUGH a parent link.
+        // This is an in-time check and is not a handle-bound TOCTOU defence.
+        internal static void RejectReparseAncestors(string absoluteFolder)
+        {
+            string cursor=Path.GetFullPath(absoluteFolder);
+            while(!String.IsNullOrEmpty(cursor))
+            {
+                if((File.GetAttributes(cursor) & FileAttributes.ReparsePoint)!=0)
+                    throw new UnauthorizedAccessException("A folder ancestor is a reparse point.");
+                string parent=Path.GetDirectoryName(cursor);
+                if(String.IsNullOrEmpty(parent) ||
+                   String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase))
+                    break;
+                cursor=parent;
+            }
         }
 
         internal static void Open(string candidate)
