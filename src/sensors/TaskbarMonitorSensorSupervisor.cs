@@ -451,21 +451,59 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static bool ParseArgs(string[] args)
     {
-        string legacyOutput="";
-        for(int i=0;i<args.Length-1;i++)
+        // Legacy scheduled-task arguments are accepted for upgrades, but never
+        // select the broker executable or any output destination.
+        BrokerPath=CpuOutput=GpuOutput=StorageOutput="";
+        Cpu.Output=Gpu.Output="";
+        if(args==null)return false;
+        if(args.Length!=0)
         {
-            if(String.Equals(args[i],"--broker",StringComparison.OrdinalIgnoreCase))BrokerPath=args[++i];
-            else if(String.Equals(args[i],"--output",StringComparison.OrdinalIgnoreCase))legacyOutput=args[++i];
+            if(args.Length!=4)return false;
+            bool brokerFirst=String.Equals(args[0],"--broker",StringComparison.OrdinalIgnoreCase)&&
+                             String.Equals(args[2],"--output",StringComparison.OrdinalIgnoreCase);
+            bool outputFirst=String.Equals(args[0],"--output",StringComparison.OrdinalIgnoreCase)&&
+                             String.Equals(args[2],"--broker",StringComparison.OrdinalIgnoreCase);
+            if(!brokerFirst&&!outputFirst)return false;
+            if(String.IsNullOrWhiteSpace(args[1])||String.IsNullOrWhiteSpace(args[3]))return false;
         }
-        if(String.IsNullOrWhiteSpace(BrokerPath)||String.IsNullOrWhiteSpace(legacyOutput))return false;
-        string dir=Path.GetDirectoryName(legacyOutput);
-        if(String.IsNullOrWhiteSpace(dir))return false;
-        CpuOutput=legacyOutput;
-        GpuOutput=Path.Combine(dir,"gpu_temp_broker.json");
-        StorageOutput=Path.Combine(dir,"storage_temp_broker.json");
+
+        string assemblyPath=Assembly.GetExecutingAssembly().Location;
+        string baseDirectory=Path.GetDirectoryName(assemblyPath);
+        string localData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(String.IsNullOrWhiteSpace(assemblyPath)||!Path.IsPathRooted(assemblyPath)||
+           String.IsNullOrWhiteSpace(baseDirectory)||!Path.IsPathRooted(baseDirectory)||
+           String.IsNullOrWhiteSpace(localData)||!Path.IsPathRooted(localData))return false;
+        string brokerRoot=Path.GetFullPath(baseDirectory);
+        string outputRoot=Path.GetFullPath(Path.Combine(localData,"TaskbarMonitorEnhanced"));
+        BrokerPath=Path.GetFullPath(Path.Combine(brokerRoot,"TaskbarMonitorSensorBroker.exe"));
+        CpuOutput=Path.Combine(outputRoot,"cpu_temp_broker.json");
+        GpuOutput=Path.Combine(outputRoot,"gpu_temp_broker.json");
+        StorageOutput=Path.Combine(outputRoot,"storage_temp_broker.json");
         Cpu.Output=CpuOutput;
         Gpu.Output=GpuOutput;
         return true;
+    }
+
+    static ProcessStartInfo BuildBrokerStartInfo(string mode)
+    {
+        // Only a fixed operation token crosses the process boundary. The
+        // broker resolves its fixed output leaf under the current user's
+        // LocalApplicationData directory; no path is serialized in argv.
+        string argument;
+        switch(mode)
+        {
+            case "--run-cpu": argument="--run-cpu"; break;
+            case "--run-gpu": argument="--run-gpu"; break;
+            case "--once-storage": argument="--once-storage"; break;
+            default: throw new ArgumentException("Unsupported sensor broker mode.","mode");
+        }
+        if(String.IsNullOrWhiteSpace(BrokerPath)||!Path.IsPathRooted(BrokerPath))
+            throw new InvalidOperationException("Sensor broker launch contract not admitted.");
+        return new ProcessStartInfo(BrokerPath,argument)
+        {
+            UseShellExecute=false,
+            CreateNoWindow=true
+        };
     }
 
     static bool StopExistingBrokers()
@@ -569,11 +607,7 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static void StartWorker(Worker w,string reason)
     {
-        ProcessStartInfo psi=new ProcessStartInfo();
-        psi.FileName=BrokerPath;
-        psi.Arguments=w.Mode+" \""+w.Output+"\"";
-        psi.UseShellExecute=false;
-        psi.CreateNoWindow=true;
+        ProcessStartInfo psi=BuildBrokerStartInfo(w.Mode);
         Process p=Process.Start(psi);
         if(p==null)throw new InvalidOperationException(w.Name+"_BROKER_START_RETURNED_NULL");
         w.Process=p;
@@ -920,11 +954,7 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static void StartStorage()
     {
-        ProcessStartInfo psi=new ProcessStartInfo();
-        psi.FileName=BrokerPath;
-        psi.Arguments="--once-storage \""+StorageOutput+"\"";
-        psi.UseShellExecute=false;
-        psi.CreateNoWindow=true;
+        ProcessStartInfo psi=BuildBrokerStartInfo("--once-storage");
         Process p=Process.Start(psi);
         if(p==null)throw new InvalidOperationException("STORAGE_BROKER_START_RETURNED_NULL");
         StorageProcess=p;
