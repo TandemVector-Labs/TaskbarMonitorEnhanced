@@ -66,15 +66,15 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1
 
+      - name: Verify deterministic clean-clone build
+        shell: pwsh
+        run: ./build/Verify-Determinism.ps1
+
       - name: Sensor supervisor launch admission (no broker execution)
         shell: pwsh
         run: |
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-SensorLaunchContract-Native.ps1 -Executable ./build/_out/Supervisor/TaskbarMonitorSensorSupervisor.exe
           if ($LASTEXITCODE -ne 0) { throw 'Sensor launch admission regression failed.' }
-
-      - name: Verify deterministic clean-clone build
-        shell: pwsh
-        run: ./build/Verify-Determinism.ps1
 
       - name: Signed-staging separation regression (keep unsigned deterministic build pristine)
         shell: pwsh
