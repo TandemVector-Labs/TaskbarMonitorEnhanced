@@ -66,6 +66,12 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1
 
+      - name: R357 app-owned folder COM path validation (no Explorer launch)
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R357-OpenOwnedFolder-Native.ps1 -Executable ./build/_out/App/TaskbarMonitorEnhanced.exe
+          if ($LASTEXITCODE -ne 0) { throw 'R357 folder COM validation failed.' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
