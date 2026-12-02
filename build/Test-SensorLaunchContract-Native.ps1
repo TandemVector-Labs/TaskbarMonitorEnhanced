@@ -109,6 +109,7 @@ foreach($fixture in $supervisorFixtures){
     foreach($mode in @('--run-cpu','--run-gpu','--once-storage')){
         $psi=Build-Supervisor $mode
         if(![string]::Equals($psi.FileName,$brokerPath,[StringComparison]::OrdinalIgnoreCase) -or
+           ![string]::Equals($psi.WorkingDirectory,[IO.Path]::GetDirectoryName($brokerPath),[StringComparison]::OrdinalIgnoreCase) -or
            $psi.Arguments -cne $mode -or $psi.UseShellExecute -or !$psi.CreateNoWindow){
             throw 'UNEXPECTED_PROCESS_SPEC'
         }

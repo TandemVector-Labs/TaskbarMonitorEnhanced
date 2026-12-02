@@ -627,7 +627,8 @@ namespace TaskbarMonitorSensorBroker
                 if(String.IsNullOrWhiteSpace(localData)||!Path.IsPathRooted(localData))return 4;
                 string outputRoot=Path.GetFullPath(Path.Combine(localData,"TaskbarMonitorEnhanced"));
                 Directory.CreateDirectory(outputRoot);
-                Environment.CurrentDirectory=outputRoot;
+                // Keep native dependency lookup separate from writable sensor output.
+                Environment.CurrentDirectory=AppDomain.CurrentDomain.BaseDirectory;
                 output=Path.Combine(outputRoot,outputLeaf);
                 if(mode=="--run-cpu")return RunPersistent("CPU",output,1000);
                 if(mode=="--run-gpu")return RunPersistent("GPU",output,2000);
