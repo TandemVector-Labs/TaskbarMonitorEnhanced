@@ -73,7 +73,7 @@ jobs:
       - name: Sensor supervisor launch admission (no broker execution)
         shell: pwsh
         run: |
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-SensorLaunchContract-Native.ps1 -Executable ./build/_out/Supervisor/TaskbarMonitorSensorSupervisor.exe
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-SensorLaunchContract-Native.ps1 -SupervisorExecutable ./build/_package/TaskbarMonitorSensorSupervisor.exe -BrokerExecutable ./build/_package/TaskbarMonitorSensorBroker.exe
           if ($LASTEXITCODE -ne 0) { throw 'Sensor launch admission regression failed.' }
 
       - name: Signed-staging separation regression (keep unsigned deterministic build pristine)

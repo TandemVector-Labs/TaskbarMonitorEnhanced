@@ -451,34 +451,32 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static bool ParseArgs(string[] args)
     {
-        // Scheduled-task arguments assert the installed contract; they do not
-        // select an executable or destination for the elevated supervisor.
+        // Legacy scheduled-task arguments are accepted for upgrades, but never
+        // select the broker executable or any output destination.
         BrokerPath=CpuOutput=GpuOutput=StorageOutput="";
         Cpu.Output=Gpu.Output="";
-        if(args==null||args.Length!=4)return false;
-        string suppliedBroker=null,suppliedOutput=null;
-        for(int i=0;i<args.Length;i+=2)
+        if(args==null)return false;
+        if(args.Length!=0)
         {
-            if(String.IsNullOrWhiteSpace(args[i+1]))return false;
-            if(String.Equals(args[i],"--broker",StringComparison.OrdinalIgnoreCase)&&suppliedBroker==null)
-                suppliedBroker=args[i+1];
-            else if(String.Equals(args[i],"--output",StringComparison.OrdinalIgnoreCase)&&suppliedOutput==null)
-                suppliedOutput=args[i+1];
-            else return false;
+            if(args.Length!=4)return false;
+            bool brokerFirst=String.Equals(args[0],"--broker",StringComparison.OrdinalIgnoreCase)&&
+                             String.Equals(args[2],"--output",StringComparison.OrdinalIgnoreCase);
+            bool outputFirst=String.Equals(args[0],"--output",StringComparison.OrdinalIgnoreCase)&&
+                             String.Equals(args[2],"--broker",StringComparison.OrdinalIgnoreCase);
+            if(!brokerFirst&&!outputFirst)return false;
+            if(String.IsNullOrWhiteSpace(args[1])||String.IsNullOrWhiteSpace(args[3]))return false;
         }
 
-        string programFiles=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string assemblyPath=Assembly.GetExecutingAssembly().Location;
+        string baseDirectory=Path.GetDirectoryName(assemblyPath);
         string localData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if(String.IsNullOrWhiteSpace(programFiles)||String.IsNullOrWhiteSpace(localData))return false;
-        if(!Path.IsPathRooted(programFiles)||!Path.IsPathRooted(localData))return false;
-        string expectedBroker=Path.GetFullPath(Path.Combine(programFiles,"TaskbarMonitorEnhanced","SensorBroker","TaskbarMonitorSensorBroker.exe"));
+        if(String.IsNullOrWhiteSpace(assemblyPath)||!Path.IsPathRooted(assemblyPath)||
+           String.IsNullOrWhiteSpace(baseDirectory)||!Path.IsPathRooted(baseDirectory)||
+           String.IsNullOrWhiteSpace(localData)||!Path.IsPathRooted(localData))return false;
+        string brokerRoot=Path.GetFullPath(baseDirectory);
         string outputRoot=Path.GetFullPath(Path.Combine(localData,"TaskbarMonitorEnhanced"));
-        string expectedOutput=Path.Combine(outputRoot,"cpu_temp_broker.json");
-        if(!String.Equals(suppliedBroker,expectedBroker,StringComparison.OrdinalIgnoreCase)||
-           !String.Equals(suppliedOutput,expectedOutput,StringComparison.OrdinalIgnoreCase))return false;
-
-        BrokerPath=expectedBroker;
-        CpuOutput=expectedOutput;
+        BrokerPath=Path.GetFullPath(Path.Combine(brokerRoot,"TaskbarMonitorSensorBroker.exe"));
+        CpuOutput=Path.Combine(outputRoot,"cpu_temp_broker.json");
         GpuOutput=Path.Combine(outputRoot,"gpu_temp_broker.json");
         StorageOutput=Path.Combine(outputRoot,"storage_temp_broker.json");
         Cpu.Output=CpuOutput;
@@ -488,23 +486,20 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static ProcessStartInfo BuildBrokerStartInfo(string mode)
     {
-        string output;
+        // Only a fixed operation token crosses the process boundary. The
+        // broker resolves its fixed output leaf under the current user's
+        // LocalApplicationData directory; no path is serialized in argv.
+        string argument;
         switch(mode)
         {
-            case "--run-cpu": output=CpuOutput; break;
-            case "--run-gpu": output=GpuOutput; break;
-            case "--once-storage": output=StorageOutput; break;
+            case "--run-cpu": argument="--run-cpu"; break;
+            case "--run-gpu": argument="--run-gpu"; break;
+            case "--once-storage": argument="--once-storage"; break;
             default: throw new ArgumentException("Unsupported sensor broker mode.","mode");
         }
-        if(String.IsNullOrEmpty(BrokerPath)||String.IsNullOrEmpty(output))
+        if(String.IsNullOrWhiteSpace(BrokerPath)||!Path.IsPathRooted(BrokerPath))
             throw new InvalidOperationException("Sensor broker launch contract not admitted.");
-        // Fixed JSON leaf means no trailing separator; quote exactly one
-        // argument and refuse invalid/control characters.
-        if(output.IndexOfAny(Path.GetInvalidPathChars())>=0)
-            throw new ArgumentException("Invalid sensor output path.");
-        foreach(char ch in output)
-            if(Char.IsControl(ch)||ch=='"')throw new ArgumentException("Invalid sensor output path.");
-        return new ProcessStartInfo(BrokerPath,mode+" \""+output+"\"")
+        return new ProcessStartInfo(BrokerPath,argument)
         {
             UseShellExecute=false,
             CreateNoWindow=true

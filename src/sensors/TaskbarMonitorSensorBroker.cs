@@ -582,17 +582,56 @@ namespace TaskbarMonitorSensorBroker
             catch{}
         }
 
+        private static bool TryParseLaunch(string[] args,out string mode,out string outputLeaf)
+        {
+            mode="";
+            outputLeaf="";
+            if(args==null||args.Length!=1||String.IsNullOrWhiteSpace(args[0]))return false;
+            switch(args[0].Trim().ToLowerInvariant())
+            {
+                case "--run":
+                case "--run-cpu":
+                    mode="--run-cpu";
+                    outputLeaf="cpu_temp_broker.json";
+                    return true;
+                case "--run-gpu":
+                    mode="--run-gpu";
+                    outputLeaf="gpu_temp_broker.json";
+                    return true;
+                case "--once":
+                case "--once-cpu":
+                    mode="--once-cpu";
+                    outputLeaf="cpu_temp_broker.json";
+                    return true;
+                case "--once-gpu":
+                    mode="--once-gpu";
+                    outputLeaf="gpu_temp_broker.json";
+                    return true;
+                case "--once-storage":
+                    mode="--once-storage";
+                    outputLeaf="storage_temp_broker.json";
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static int Main(string[] args)
         {
-            if(args==null||args.Length<2)return 2;
-            string mode=(args[0]??"").Trim().ToLowerInvariant();
-            string output=args[1];
-            Environment.CurrentDirectory=AppDomain.CurrentDomain.BaseDirectory;
+            string mode,outputLeaf;
+            if(!TryParseLaunch(args,out mode,out outputLeaf))return 2;
+            string output="";
             try
             {
-                if(mode=="--run"||mode=="--run-cpu")return RunPersistent("CPU",output,1000);
+                string localData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if(String.IsNullOrWhiteSpace(localData)||!Path.IsPathRooted(localData))return 4;
+                string outputRoot=Path.GetFullPath(Path.Combine(localData,"TaskbarMonitorEnhanced"));
+                Directory.CreateDirectory(outputRoot);
+                Environment.CurrentDirectory=outputRoot;
+                output=Path.Combine(outputRoot,outputLeaf);
+                if(mode=="--run-cpu")return RunPersistent("CPU",output,1000);
                 if(mode=="--run-gpu")return RunPersistent("GPU",output,2000);
-                if(mode=="--once"||mode=="--once-cpu")return RunOnce("CPU",output);
+                if(mode=="--once-cpu")return RunOnce("CPU",output);
                 if(mode=="--once-gpu")return RunOnce("GPU",output);
                 if(mode=="--once-storage")return RunOnce("STORAGE",output);
                 return 3;
@@ -600,7 +639,7 @@ namespace TaskbarMonitorSensorBroker
             catch(Exception ex)
             {
                 Log("BROKER_FATAL mode="+mode+" "+ex);
-                TryWriteFatal(output,mode,ex);
+                if(!String.IsNullOrWhiteSpace(output))TryWriteFatal(output,mode,ex);
                 return 6;
             }
         }
