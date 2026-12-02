@@ -501,6 +501,7 @@ internal static class TaskbarMonitorSensorSupervisor
             throw new InvalidOperationException("Sensor broker launch contract not admitted.");
         return new ProcessStartInfo(BrokerPath,argument)
         {
+            WorkingDirectory=Path.GetDirectoryName(BrokerPath),
             UseShellExecute=false,
             CreateNoWindow=true
         };
