@@ -9,7 +9,7 @@ if($PSVersionTable.PSEdition -cne 'Desktop' -or
  $env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'pull_request' -or
  $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
  $env:RUNNER_OS -cne 'Windows' -or
- $env:GITHUB_REPOSITORY -cne 'Usefull-Skills/TaskbarMonitorEnhanced' -or
+ $env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/TaskbarMonitorEnhanced' -or
  $env:GITHUB_REF -cne 'refs/pull/10/merge' -or
  $env:GITHUB_HEAD_REF -cne 'qa/r349-r093-r091-integration-20261019' -or
  $env:GITHUB_BASE_REF -cne 'sync/personal-main-9960a06d-review' -or
