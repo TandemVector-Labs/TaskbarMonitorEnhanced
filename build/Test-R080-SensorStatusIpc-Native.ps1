@@ -248,11 +248,26 @@ $longPayload=$longProfile+'\AppData\Local\Temp\tbme_setup_'+('b'*32)
 $longApp=$longProfile+'\AppData\Local\TaskbarMonitorEnhanced'
 $long=Build-Transport $longPayload $longApp $probeUser
 $longSource=Source-FromArguments $long
-if(-not $long.StartsWith('-NoProfile -NonInteractive -WindowStyle Hidden -Command ',
-                         [StringComparison]::Ordinal) -or
-   $short.Contains($probePayload) -or $short.Contains($probeRoot) -or
+# The 1.7.2 embedded Helper compresses smaller than the original 1.7.8
+# Helper. A long profile can legitimately stay within the bounded UTF-16
+# EncodedCommand envelope; require a valid decoded transport in EITHER case.
+# Do not relax opacity: every profile/user string must be transported solely
+# as Base64 data and no caller-supplied path may become PowerShell syntax.
+$decoder='function d($s){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))}'
+$shortPayloadB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($probePayload))
+$shortAppB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($probeRoot))
+$longPayloadB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($longPayload))
+$longAppB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($longApp))
+if($short.Contains($probePayload) -or $short.Contains($probeRoot) -or
    $long.Contains($longPayload) -or $long.Contains($longApp) -or
-   $short.Contains(' -File ') -or $long.Contains(' -File ')){
+   $shortSource.Contains($probePayload) -or $shortSource.Contains($probeRoot) -or
+   $longSource.Contains($longPayload) -or $longSource.Contains($longApp) -or
+   $short.Contains(' -File ') -or $long.Contains(' -File ') -or
+   -not $shortSource.Contains($decoder) -or -not $longSource.Contains($decoder) -or
+   -not $shortSource.Contains("d('"+$shortPayloadB64+"')") -or
+   -not $shortSource.Contains("d('"+$shortAppB64+"')") -or
+   -not $longSource.Contains("d('"+$longPayloadB64+"')") -or
+   -not $longSource.Contains("d('"+$longAppB64+"')")){
     throw 'R080_R304_LONG_PROFILE_OR_SHORT_RAW_USER_ARGS'
 }
 $blobPattern='(?m)^\$blob=\[Convert\]::FromBase64String\(''([A-Za-z0-9+/=]+)''\)'
