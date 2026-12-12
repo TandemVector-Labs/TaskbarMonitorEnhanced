@@ -33,9 +33,12 @@ function Method([string]$name,[Type[]]$types){
   if(-not $m){throw ('TBME_SETUP_METHOD_MISSING_'+$name)}
   return $m
 }
-function Reject([string]$label,[Reflection.MethodInfo]$method,[object[]]$args,[string]$needle){
+function Reject([string]$label,[Reflection.MethodInfo]$method,[object[]]$probeArgs,[string]$needle){
+  if($probeArgs.Count -ne $method.GetParameters().Count){
+    throw ('TBME_TEST_FIXTURE_ARGUMENT_COUNT_INVALID_'+$label)
+  }
   $rejected=$false
-  try{$null=$method.Invoke($null,$args)}
+  try{$null=$method.Invoke($null,$probeArgs)}
   catch{
     if($_.Exception.GetBaseException().Message -like ('*'+$needle+'*')){$rejected=$true}else{throw}
   }
