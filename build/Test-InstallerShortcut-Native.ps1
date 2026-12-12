@@ -67,7 +67,7 @@ try {
     $link = Join-Path $fixture 'test-literal.lnk'
     $literalArgs = '--startup-recovery "%PATH%" & echo literal ; | $NOT_EVALUATED'
     $literalDesc = "Literal quotes ' and ampersand & untouched"
-    $method.Invoke($null,[object[]]@($link,$target,$literalArgs,$literalDesc)) | Out-Null
+    $method.Invoke($null,[object[]]@([string]$link,[string]$target,[string]$literalArgs,[string]$literalDesc)) | Out-Null
     if(-not [IO.File]::Exists($link)){throw 'TBME_SHORTCUT_COM_SAVE_MISSING'}
     $shell=$null
     $shortcut=$null
@@ -102,7 +102,7 @@ try {
     function Reject([string]$label,[string]$linkArg,[string]$targetArg,[string]$pattern) {
         $denied=$false
         try {
-            $method.Invoke($null,[object[]]@($linkArg,$targetArg,'','synthetic')) | Out-Null
+            $method.Invoke($null,[object[]]@([string]$linkArg,[string]$targetArg,[string]'',[string]'synthetic')) | Out-Null
         } catch {
             $message=$_.Exception.GetBaseException().Message
             if($message -like ('*'+$pattern+'*')) {$denied=$true} else {throw}
