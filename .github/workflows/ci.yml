@@ -92,6 +92,18 @@ jobs:
           & $ps -NoProfile -NonInteractive -File ./build/Test-SensorPrivilegedBoundary-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Privileged sensor owner/prewrite gate failed' }
 
+      - name: R080 R090 authenticated helper IPC and typed-status regressions (Windows)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          $installer = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'R080/R090 Windows PS51 or compiled Setup missing' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R080-SensorStatusIpc-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R080 live PID/nonce/SID IPC boundary or passive asInvoker persistence failed' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R090-SensorResultSchema-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R090 typed status negative and bounded frame tests failed' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
