@@ -108,8 +108,11 @@ namespace TaskbarMonitorEnhanced
 
         internal static string ResolveProductFolder(string requested)
         {
-            if(String.IsNullOrWhiteSpace(requested) || !Path.IsPathRooted(requested) ||
-               requested.IndexOf('"')>=0)
+            // Reject invalid characters before Windows Path APIs can throw
+            // unrelated exceptions; every untrusted path must fail with our
+            // deterministic admission error before any native Shell action.
+            if(String.IsNullOrWhiteSpace(requested) || requested.IndexOf('"')>=0 ||
+               !Path.IsPathRooted(requested))
                 throw new InvalidDataException("Explorer target is not a canonical folder path.");
             string approved;
             if(String.Equals(requested,AppPaths.Root,StringComparison.OrdinalIgnoreCase))
