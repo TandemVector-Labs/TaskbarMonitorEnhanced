@@ -134,3 +134,33 @@ if([IO.File]::Exists($fixture) -or [IO.Directory]::Exists($fixture)){
 }
 if($count -ne 4){throw 'TBME_PRIVILEGED_BOUNDARY_COUNT'}
 'TBME_PRIVILEGED_PREWRITE_BOUNDARY_PASS Cases=4 NO_UAC_OR_OWNER_MUTATION'
+# Valid-SID, valid-root negative. Use only disposable hosted Windows user Temp.
+# Neither UAC nor the injected executable is ever invoked.
+$canonicalTemp=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local\Temp'
+if(-not [IO.Directory]::Exists($canonicalTemp)){throw 'TBME_CANONICAL_TEMP_UNAVAILABLE'}
+$fakePayload=Join-Path $canonicalTemp ('tbme_setup_'+[Guid]::NewGuid().ToString('N'))
+if([IO.Directory]::Exists($fakePayload)){throw 'TBME_PAWN_NEGATIVE_COLLISION'}
+[void][IO.Directory]::CreateDirectory($fakePayload)
+$logFile=Join-Path $app 'Logs\sensor_install.log'
+$originalLogExists=[IO.File]::Exists($logFile)
+$originalLogHash=if($originalLogExists){(Get-FileHash -LiteralPath $logFile).Hash}else{''}
+try{
+ [IO.File]::WriteAllBytes((Join-Path $fakePayload 'PawnIO_setup.exe'),
+   [byte[]]@(0x4D,0x5A,0x00,0x00))
+ $priorPreference=$ErrorActionPreference
+ try{
+  $ErrorActionPreference='Continue'
+  $blocked=(& $ps -NoProfile -NonInteractive -File $helper -Mode Install -PayloadDir $fakePayload -AppRoot $app -UserId $sid 2>&1 | Out-String)
+  $exitCode=$LASTEXITCODE
+ }finally{$ErrorActionPreference=$priorPreference}
+ if($exitCode -eq 0 -or
+   $blocked.IndexOf('SENSOR_UNTRUSTED_PAWNIO_PAYLOAD_REFUSED',[StringComparison]::Ordinal) -lt 0){
+  throw ('TBME_PAWNIO_INJECTED_ELEVATED_BINARY_NOT_REJECTED '+$blocked)
+ }
+ if(([IO.File]::Exists($logFile) -ne $originalLogExists) -or
+   ($originalLogExists -and (Get-FileHash -LiteralPath $logFile).Hash -cne $originalLogHash)){
+  throw 'TBME_PAWNIO_PREWRITE_NEGATIVE_MODIFIED_LOG'
+ }
+}finally{[IO.Directory]::Delete($fakePayload,$true)}
+'TBME_PAWNIO_INJECTION_PREWRITE_BLOCK_PASS Cases=1 NO_UAC_OR_OWNER_MUTATION'
+
