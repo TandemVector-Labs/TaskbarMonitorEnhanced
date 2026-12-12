@@ -345,7 +345,8 @@ $helperAst=[Management.Automation.Language.Parser]::ParseFile(
  $helper,[ref]$helperTokens,[ref]$helperErrors)
 if(@($helperErrors).Count){throw 'TBME_PROTECTED_JOURNAL_PARSER_FAILURE'}
 foreach($name in @('Assert-SensorBoundaryNoReparse','Assert-SensorJournalTrustedAcl',
-                   'Get-ProtectedSensorTreeInventory')){
+                   'Get-ProtectedSensorTreeInventory','New-ProtectedSensorRollback',
+                   'Assert-ProtectedSensorRollback','Clear-ProtectedSensorRollback')){
  $nodes=@($helperAst.FindAll({param($n)
    $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
    [string]::Equals($n.Name,$name,[StringComparison]::Ordinal)},$true))
@@ -418,5 +419,70 @@ try{
   # Cleanup only this unique, direct-child, test-owned fixture; no other root.
   [IO.Directory]::Delete($fixture,$true)
   if([IO.Directory]::Exists($fixture)){throw 'TBME_ROLLBACK_FIXTURE_CLEANUP_FAILED'}
+ }
+}
+
+
+# R308 follow-up: execute the actual protected ProgramFiles journal *constructor*
+# and cleanup on a disposable GH-hosted runner, with zero product installation.
+# Never run on owner PC; refuse any pre-existing program/product/task state.
+if($env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/TaskbarMonitorEnhanced' -or
+   $env:GITHUB_REF -cnotmatch '^refs/pull/19/merge$' -or
+   $env:GITHUB_HEAD_REF -cne 'qa/sensor-installer-source-combined' -or
+   $env:GITHUB_SHA -cne (git -C $repo rev-parse HEAD).Trim() -or
+   $env:COMPUTERNAME -match '(?i)EMAD-PC|ALIEMAD|SAEID|LAPTOP'){
+ throw 'TBME_R308_NATIVE_PROTECTED_JOURNAL_DISPOSABLE_PR19_ONLY'
+}
+$identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+$principal=[Security.Principal.WindowsPrincipal]::new($identity)
+if(-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){
+ throw 'TBME_R308_HOSTED_ADMIN_TOKEN_REQUIRED_NO_UAC_BYPASS'
+}
+$pf=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+$realProduct=Join-Path $pf 'TaskbarMonitorEnhanced'
+$RollbackRoot=Join-Path $realProduct '.tbme-sensor-rollback'
+$script:RollbackCreated=$false
+$script:RollbackInventory=''
+$task=Get-ScheduledTask -TaskName 'TaskbarMonitorEnhanced Sensor Broker' -ErrorAction SilentlyContinue
+if(Test-Path -LiteralPath $realProduct -PathType Any){
+ throw 'TBME_R308_REAL_PROGRAMFILES_PRODUCT_ALREADY_EXISTS_REFUSED'
+}
+if($task -or @((Get-Process TaskbarMonitorSensorBroker,TaskbarMonitorSensorSupervisor,TaskbarMonitorEnhanced -ErrorAction SilentlyContinue)).Count){
+ throw 'TBME_R308_SENSOR_PROCESS_OR_TASK_ALREADY_EXISTS_REFUSED'
+}
+$made=$false;$cleared=$false
+try{
+ New-ProtectedSensorRollback
+ $made=$true
+ Assert-SensorJournalTrustedAcl $RollbackRoot $true
+ $script:RollbackInventory=Get-ProtectedSensorTreeInventory $RollbackRoot $true
+ if($script:RollbackInventory -cne 'EMPTY_PROTECTED_SNAPSHOT'){
+  throw 'TBME_R308_PROTECTED_JOURNAL_FRESH_NONEMPTY'
+ }
+ $blocked=$false
+ try{New-ProtectedSensorRollback}
+ catch{
+  if($_.Exception.Message -eq 'SENSOR_ROLLBACK_EXISTING_PROTECTED_JOURNAL_REFUSED'){
+   $blocked=$true
+  }else{throw}
+ }
+ if(-not $blocked){throw 'TBME_R308_STALE_JOURNAL_OVERWRITE_ACCEPTED'}
+ Clear-ProtectedSensorRollback
+ $cleared=$true
+ if([IO.Directory]::Exists($RollbackRoot)){
+  throw 'TBME_R308_PROTECTED_JOURNAL_NOT_REMOVED'
+ }
+ # Parent was absent at preflight and is this test's only created parent.
+ [IO.Directory]::Delete($realProduct,$false)
+ if(Test-Path -LiteralPath $realProduct){
+  throw 'TBME_R308_PRODUCT_TEST_PARENT_CLEANUP_FAILED'
+ }
+ 'TBME_REAL_PROGRAMFILES_PROTECTED_JOURNAL_CREATE_STALE_REFUSE_CLEANUP=PASS'
+}catch{
+ Write-Warning ('TBME_R308_FAILURE_IN_DISPOSABLE_HOSTED_WINDOWS;'+$_.Exception.Message)
+ throw
+}finally{
+ if($made -and -not $cleared){
+  Write-Warning 'TBME_R308_PROTECTED_DIAGNOSTIC_JOURNAL_RETAINED_ON_DISPOSABLE_RUNNER_ONLY'
  }
 }
