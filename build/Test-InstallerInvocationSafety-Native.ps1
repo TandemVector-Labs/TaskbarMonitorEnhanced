@@ -73,12 +73,26 @@ $untrustedUser="user' ; Write-Host NOT_EXECUTED & |"
 $psi=[Diagnostics.ProcessStartInfo]$elev.Invoke($null,[object[]]@(
    [string]'Install',[string]$payload,[string]$app,[string]$untrustedUser))
 if(-not [string]::Equals($psi.FileName,$hostExe,[StringComparison]::OrdinalIgnoreCase) -or
-   $psi.Verb -cne 'runas' -or -not $psi.UseShellExecute -or
-   $psi.Arguments -notmatch '^-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '){
+   $psi.Verb -cne 'runas' -or -not $psi.UseShellExecute){
   throw 'TBME_ELEVATED_PINNED_HOST_OR_ENCODED_COMMAND_REFUSED'
 }
-$base64=$psi.Arguments.Split(' ')[-1]
-$decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($base64))
+# R304's exact two safe in-memory PE-helper transports differ only with size.
+$encodedPrefix='-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '
+$rawPrefix='-NoProfile -NonInteractive -WindowStyle Hidden -Command '
+if($psi.Arguments.StartsWith($encodedPrefix,[StringComparison]::Ordinal) -and
+   $psi.Arguments.Length -le 32080){
+  $base64=$psi.Arguments.Substring($encodedPrefix.Length)
+  $decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($base64))
+}elseif($psi.Arguments.StartsWith($rawPrefix,[StringComparison]::Ordinal) -and
+        $psi.Arguments.Length -le 30000 -and
+        $psi.Arguments.EndsWith(' }"',[StringComparison]::Ordinal)){
+  $decoded=$psi.Arguments.Substring($rawPrefix.Length)
+  if(-not $decoded.StartsWith('"& { ',[StringComparison]::Ordinal)){
+    throw 'TBME_ELEVATED_COMMAND_WRAPPER_INVALID'
+  }
+}else{
+  throw 'TBME_ELEVATED_PINNED_HOST_OR_ENCODED_COMMAND_REFUSED'
+}
 $userBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($untrustedUser))
 $payloadBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
 $trustedHashes=@(
@@ -90,7 +104,11 @@ foreach($digest in $trustedHashes){
  if($digest -cnotmatch '^[0-9A-F]{64}$'){throw 'TBME_PINNED_RESOURCE_SHA256_NOT_IMMUTABLE_HEX'}
 }
 $expectedArgs=" -ExpectedBrokerSHA256 '"+$trustedHashes[0]+"' -ExpectedSupervisorSHA256 '"+$trustedHashes[1]+"' -ExpectedBackendZipSHA256 '"+$trustedHashes[2]+"'"
+$fixedDecoder='function d($s){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))}'
+$expectedUserToken='$u=d('+[char]39+$userBase64+[char]39+')'
 if(-not $decoded.Contains($userBase64) -or -not $decoded.Contains($payloadBase64) -or
+   -not $decoded.Contains($fixedDecoder) -or
+   -not $decoded.Contains($expectedUserToken) -or
    $decoded.Contains($untrustedUser) -or
    -not $decoded.Contains($expectedArgs) -or
    $decoded.Contains(' -File ') -or $decoded.Contains('ExecutionPolicy Bypass')){
