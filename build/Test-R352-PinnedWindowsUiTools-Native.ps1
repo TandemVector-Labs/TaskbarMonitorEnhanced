@@ -16,9 +16,11 @@ $asm=[Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $MainPath).Path)
 $type=$asm.GetType('TaskbarMonitorEnhanced.WindowsShellCommands',$true)
 $flags=[Reflection.BindingFlags]'NonPublic,Static,Public'
 $pin=$type.GetMethod('RequireSystemExecutable',$flags)
-$explorer=$type.GetMethod('Explorer',$flags)
+$resolver=$type.GetMethod('ResolveProductFolder',$flags)
+$openFolder=$type.GetMethod('OpenFolder',$flags)
+$native=$type.GetMethod('OpenFolderNative',$flags)
 $manager=$type.GetMethod('TaskManager',$flags)
-if(!$pin -or !$explorer -or !$manager){throw 'R352_WINDOWS_TOOLS_FACTORIES_NOT_COMPILED'}
+if(!$pin -or !$resolver -or !$openFolder -or !$native -or !$manager){throw 'R352_WINDOWS_TOOLS_FACTORIES_NOT_COMPILED'}
 $checks=[Collections.Generic.List[string]]::new()
 function Pass([string]$name){$script:checks.Add($name);Write-Output ('PASS '+$name)}
 function Reject([string]$name,[string]$folder,[string]$file){
@@ -46,16 +48,15 @@ foreach($f in @($sys,$win)){if(!(Test-Path -LiteralPath $f -PathType Leaf)){thro
 $tm=[Diagnostics.ProcessStartInfo]$manager.Invoke($null,$null)
 $logPath=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'TaskbarMonitorEnhanced\Logs'
 $invokeArgs=[object[]]@([string]$logPath)
-$ex=[Diagnostics.ProcessStartInfo]$explorer.Invoke($null,$invokeArgs)
+$ex=[string]$resolver.Invoke($null,$invokeArgs)
 if($tm.FileName -cne $sys -or !$tm.UseShellExecute -or $tm.Arguments -cne ''){
     throw 'R352_PINNED_TASK_MANAGER_DESCRIPTOR_INVALID'
 }
 Pass 'TRUSTED_SYSTEM_TASKMGR_DESCRIPTOR_NO_PROCESS_START'
-if($ex.FileName -cne $win -or !$ex.UseShellExecute -or
-   $ex.Arguments -cne ('"'+[IO.Path]::GetFullPath($logPath)+'"')){
+if($ex -cne [IO.Path]::GetFullPath($logPath)){
     throw 'R352_PINNED_EXPLORER_DESCRIPTOR_INVALID'
 }
-Pass 'TRUSTED_WINDOWS_EXPLORER_AND_QUOTED_LITERAL_TARGET'
+Pass 'TRUSTED_WINDOWS_PRODUCT_FOLDER_WITHOUT_COMMANDLINE'
 $fixture=Join-Path $env:RUNNER_TEMP ('tbme_r352_path_shadow_'+[Guid]::NewGuid().ToString('N'))
 if(Test-Path -LiteralPath $fixture){throw 'R352_TEST_FIXTURE_OCCUPIED'}
 [IO.Directory]::CreateDirectory($fixture)|Out-Null
@@ -66,9 +67,9 @@ $shadow2=Join-Path $fixture 'Taskmgr.exe'
 $prior=$env:PATH
 try{
     $env:PATH=$fixture+[IO.Path]::PathSeparator+$prior
-    $shadowedExplorer=[Diagnostics.ProcessStartInfo]$explorer.Invoke($null,$invokeArgs)
+    $shadowedExplorer=[string]$resolver.Invoke($null,$invokeArgs)
     $shadowedManager=[Diagnostics.ProcessStartInfo]$manager.Invoke($null,$null)
-    if($shadowedExplorer.FileName -cne $win -or $shadowedManager.FileName -cne $sys -or
+    if($shadowedExplorer -cne [IO.Path]::GetFullPath($logPath) -or $shadowedManager.FileName -cne $sys -or
        [IO.File]::ReadAllText($shadow1) -cne 'R352_FOREIGN_EXPLORER_CANARY' -or
        [IO.File]::ReadAllText($shadow2) -cne 'R352_FOREIGN_TASKMGR_CANARY'){
        throw 'R352_UNTRUSTED_PATH_OVERRIDES_OS_TOOL'
@@ -92,14 +93,13 @@ Pass 'FOREIGN_FAKE_EXECUTABLES_REMOVED_WITHOUT_LAUNCH'
 # Specific negative regressions for the two deliberate UI destinations.
 # No Explorer process is launched in these reflection-only checks.
 $localRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'TaskbarMonitorEnhanced'
-$rootSpec=[Diagnostics.ProcessStartInfo]$explorer.Invoke($null,[object[]]@([string]$localRoot))
-if($rootSpec.Arguments -cne ('"'+[IO.Path]::GetFullPath($localRoot)+'"') -or
-   $rootSpec.FileName -cne $win){throw 'R352_KNOWN_APP_ROOT_NOT_ADMITTED'}
+$rootSpec=[string]$resolver.Invoke($null,[object[]]@([string]$localRoot))
+if($rootSpec -cne [IO.Path]::GetFullPath($localRoot)){throw 'R352_KNOWN_APP_ROOT_NOT_ADMITTED'}
 Pass 'ONLY_KNOWN_APP_ROOT_ADMITTED'
 function Reject-Explorer([string]$name,[string]$untrusted){
     $refused=$false
     try {
-        $null=$explorer.Invoke($null,[object[]]@($untrusted))
+        $null=$resolver.Invoke($null,[object[]]@($untrusted))
         throw ('R352_UNTRUSTED_FOLDER_ADMITTED_'+$name)
     } catch {
         $cause=$_.Exception
@@ -117,5 +117,12 @@ Reject-Explorer 'FOREIGN_SYSTEM_FOLDER_REFUSED' ([Environment]::SystemDirectory)
 Reject-Explorer 'FOREIGN_SIBLING_FOLDER_REFUSED' (Join-Path $localRoot 'Unrelated')
 Reject-Explorer 'RELATIVE_EXPLORER_TARGET_REFUSED' '..\other'
 Reject-Explorer 'QUOTE_IN_EXPLORER_TARGET_REFUSED' ($localRoot+'"'+'other')
-if($checks.Count -ne 12){throw ('R352_CHECK_COUNT_'+$checks.Count)}
-'R352_PINNED_UI_SYSTEM_TOOLS_NO_PATH_SHADOW=12/12'
+$attr=[Runtime.InteropServices.DllImportAttribute]::GetCustomAttribute(
+    $native,[Runtime.InteropServices.DllImportAttribute])
+if($null -eq $attr -or $attr.Value -cne 'shell32.dll' -or
+   $attr.EntryPoint -cne 'ShellExecuteW'){
+    throw 'R352_SHELL_FOLDER_NATIVE_API_CONTRACT_MISSING'
+}
+Pass 'SHELL_EXECUTE_DIRECTORY_API_DECLARED_NOT_INVOKED'
+if($checks.Count -ne 13){throw ('R352_CHECK_COUNT_'+$checks.Count)}
+'R352_PINNED_UI_SYSTEM_TOOLS_NO_PATH_SHADOW=13/13'
