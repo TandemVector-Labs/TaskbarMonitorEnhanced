@@ -155,28 +155,149 @@ internal static partial class SetupProgram
         Shortcut(path,target,"","Live system monitor integrated into the Windows taskbar");
     }
 
+    static bool IsOwnedShortcut(string path,string expectedTarget,string expectedArguments)
+    {
+        if(String.IsNullOrWhiteSpace(path) || String.IsNullOrWhiteSpace(expectedTarget) ||
+           !Path.IsPathRooted(path) || !Path.IsPathRooted(expectedTarget) ||
+           !String.Equals(Path.GetExtension(path),".lnk",StringComparison.OrdinalIgnoreCase))
+            return false;
+        string args=expectedArguments??"";
+        if(args!="" && args!="/repair-sensors" && args!="--startup-recovery")
+            return false;
+        string link=Path.GetFullPath(path);
+        string target=Path.GetFullPath(expectedTarget);
+        try
+        {
+            if(!File.Exists(link) || Directory.Exists(link) ||
+               (File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)
+                return false;
+            long bytes=new FileInfo(link).Length;
+            if(bytes<1 || bytes>1024*1024)return false;
+
+            Type shellType=Type.GetTypeFromProgID("WScript.Shell",true);
+            object shell=null;
+            object shortcut=null;
+            bool owned=false;
+            try
+            {
+                shell=Activator.CreateInstance(shellType);
+                shortcut=shell.GetType().InvokeMember("CreateShortcut",
+                    BindingFlags.InvokeMethod,null,shell,new object[]{link});
+                if(shortcut==null)return false;
+                Type shortcutType=shortcut.GetType();
+                string actualTarget=shortcutType.InvokeMember("TargetPath",
+                    BindingFlags.GetProperty,null,shortcut,new object[0]) as string;
+                string actualArguments=shortcutType.InvokeMember("Arguments",
+                    BindingFlags.GetProperty,null,shortcut,new object[0]) as string;
+                if(!String.IsNullOrWhiteSpace(actualTarget) && Path.IsPathRooted(actualTarget))
+                {
+                    owned=String.Equals(Path.GetFullPath(actualTarget),target,
+                        StringComparison.OrdinalIgnoreCase) &&
+                        String.Equals((actualArguments??"").Trim(),args,StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                if(shortcut!=null && System.Runtime.InteropServices.Marshal.IsComObject(shortcut))
+                    System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+                if(shell!=null && System.Runtime.InteropServices.Marshal.IsComObject(shell))
+                    System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+            }
+            if(!owned || !File.Exists(link) ||
+               (File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)
+                return false;
+            return true;
+
+        }
+        catch
+        {
+            // A broken or foreign shortcut must never turn uninstall into
+            // deletion of user-owned content or an elevated fallback.
+            return false;
+        }
+    }
+
+    static bool ShortcutNameOccupied(string path)
+    {
+        if(String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
+            throw new InvalidDataException("Shortcut occupancy requires an absolute link path.");
+        string full=Path.GetFullPath(path);
+        string parent=Path.GetDirectoryName(full);
+        string leaf=Path.GetFileName(full);
+        if(String.IsNullOrWhiteSpace(parent) || String.IsNullOrWhiteSpace(leaf) ||
+           !String.Equals(Path.GetExtension(leaf),".lnk",StringComparison.OrdinalIgnoreCase) ||
+           leaf.IndexOfAny(Path.GetInvalidFileNameChars())>=0)
+            throw new InvalidDataException("Shortcut occupancy requires a literal .lnk leaf.");
+        try
+        {
+            // Nonrecursive, literal pattern, exact-case-insensitive comparison.
+            // Enumeration includes files, directories and dangling reparse links.
+            foreach(FileSystemInfo entry in new DirectoryInfo(parent).GetFileSystemInfos(leaf))
+                if(String.Equals(entry.Name,leaf,StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+        catch(DirectoryNotFoundException){return false;}
+    }
+
+    // R324: the user may have an unrelated existing shortcut with this name.
+    // Existing owned shortcuts can be refreshed, but foreign ones are immutable.
+    static void AssertOwnedOrAbsentShortcut(string path,string target,string args)
+    {
+        if(ShortcutNameOccupied(path) && !IsOwnedShortcut(path,target,args))
+            throw new IOException("FOREIGN_SHORTCUT_NAME_CONFLICT: refusing to overwrite another shortcut.");
+    }
+
+    // Reused tested PR107 in-process WScript COM shortcut path: no Temp script or external process.
     static void Shortcut(string path,string target,string arguments,string description)
     {
-        string temp=Path.Combine(Path.GetTempPath(),"tbme_shortcut_"+Guid.NewGuid().ToString("N")+".ps1");
-        string text=
-          "$ErrorActionPreference='Stop'\r\n"+
-          "$w=New-Object -ComObject WScript.Shell\r\n"+
-          "$s=$w.CreateShortcut('"+path.Replace("'","''")+"')\r\n"+
-          "$s.TargetPath='"+target.Replace("'","''")+"'\r\n"+
-          "$s.Arguments='"+arguments.Replace("'","''")+"'\r\n"+
-          "$s.WorkingDirectory='"+AppRoot.Replace("'","''")+"'\r\n"+
-          "$s.IconLocation='"+AppExe.Replace("'","''")+",0'\r\n"+
-          "$s.Description='"+description.Replace("'","''")+"'\r\n"+
-          "$s.WindowStyle=1\r\n$s.Save()\r\n";
-        File.WriteAllText(temp,text,Encoding.UTF8);
-        try{
-            ProcessStartInfo psi=new ProcessStartInfo("powershell.exe","-NoProfile -ExecutionPolicy Bypass -File \""+temp+"\"");
-            psi.UseShellExecute=false;psi.CreateNoWindow=true;
-            Process p=Process.Start(psi);
-            if(p==null || !p.WaitForExit(15000) || p.ExitCode!=0)
-                throw new InvalidOperationException("Shortcut creation failed.");
+        if(String.IsNullOrWhiteSpace(path) || String.IsNullOrWhiteSpace(target) ||
+           !Path.IsPathRooted(path) || !Path.IsPathRooted(target) ||
+           !String.Equals(Path.GetExtension(path),".lnk",StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Shortcut requires absolute .lnk and target paths.");
+        string linkPath=Path.GetFullPath(path);
+        string targetPath=Path.GetFullPath(target);
+        string linkDirectory=Path.GetDirectoryName(linkPath);
+        if(String.IsNullOrWhiteSpace(linkDirectory) || !Directory.Exists(linkDirectory))
+            throw new DirectoryNotFoundException("Shortcut directory is not available.");
+        // Block an existing malicious linked destination before opening it;
+        // user-local directory reparse races remain a separate security gate.
+        if(File.Exists(linkPath) && (File.GetAttributes(linkPath)&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Shortcut destination is a reparse point.");
+        // Refuse an unexpected same-name shortcut before COM Save can overwrite it.
+        AssertOwnedOrAbsentShortcut(linkPath,targetPath,arguments);
+        Type shellType=Type.GetTypeFromProgID("WScript.Shell",true);
+        object shell=null;
+        object shortcut=null;
+        try
+        {
+            shell=Activator.CreateInstance(shellType);
+            shortcut=shell.GetType().InvokeMember("CreateShortcut",
+                BindingFlags.InvokeMethod,null,shell,new object[]{linkPath});
+            if(shortcut==null)
+                throw new InvalidOperationException("Windows Script Host did not create a shortcut object.");
+            Type shortcutType=shortcut.GetType();
+            BindingFlags set=BindingFlags.SetProperty;
+            shortcutType.InvokeMember("TargetPath",set,null,shortcut,new object[]{targetPath});
+            shortcutType.InvokeMember("Arguments",set,null,shortcut,new object[]{arguments??""});
+            shortcutType.InvokeMember("WorkingDirectory",set,null,shortcut,new object[]{AppRoot});
+            shortcutType.InvokeMember("IconLocation",set,null,shortcut,new object[]{AppExe+",0"});
+            shortcutType.InvokeMember("Description",set,null,shortcut,new object[]{description??""});
+            shortcutType.InvokeMember("WindowStyle",set,null,shortcut,new object[]{1});
+            // Recheck immediately before COM Save: fail closed if another
+            // same-name shortcut appeared while its object was prepared.
+            AssertOwnedOrAbsentShortcut(linkPath,targetPath,arguments);
+            shortcutType.InvokeMember("Save",BindingFlags.InvokeMethod,null,shortcut,new object[0]);
+            if(!File.Exists(linkPath))
+                throw new IOException("Windows Script Host did not persist the shortcut.");
         }
-        finally{try{File.Delete(temp);}catch{}}
+        finally
+        {
+            if(shortcut!=null && System.Runtime.InteropServices.Marshal.IsComObject(shortcut))
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+            if(shell!=null && System.Runtime.InteropServices.Marshal.IsComObject(shell))
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+        }
     }
 
     static string Sha256File(string path)
