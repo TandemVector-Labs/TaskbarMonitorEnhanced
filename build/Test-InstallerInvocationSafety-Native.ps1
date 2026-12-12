@@ -81,12 +81,22 @@ $base64=$psi.Arguments.Split(' ')[-1]
 $decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($base64))
 $userBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($untrustedUser))
 $payloadBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+$trustedHashes=@(
+ [string]$hash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorSensorBroker.exe')),
+ [string]$hash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorSensorSupervisor.exe')),
+ [string]$hash.Invoke($null,[object[]]@([string]'Payload.LibreHardwareMonitor.zip'))
+)
+foreach($digest in $trustedHashes){
+ if($digest -cnotmatch '^[0-9A-F]{64}$'){throw 'TBME_PINNED_RESOURCE_SHA256_NOT_IMMUTABLE_HEX'}
+}
+$expectedArgs=" -ExpectedBrokerSHA256 '"+$trustedHashes[0]+"' -ExpectedSupervisorSHA256 '"+$trustedHashes[1]+"' -ExpectedBackendZipSHA256 '"+$trustedHashes[2]+"'"
 if(-not $decoded.Contains($userBase64) -or -not $decoded.Contains($payloadBase64) -or
    $decoded.Contains($untrustedUser) -or
-   $decoded.Contains('-ExpectedBrokerSHA256') -or
+   -not $decoded.Contains($expectedArgs) -or
    $decoded.Contains(' -File ') -or $decoded.Contains('ExecutionPolicy Bypass')){
    throw 'TBME_ELEVATED_CALLER_INPUT_ESCAPED_BASE64_TRANSPORT'
 }
+'TBME_PE_EXPECTED_HASH_ARGS_DATA_ONLY_PASS Cases=3 NO_EXECUTION'
 Reject 'BAD_MODE' $elev ([object[]]@([string]'Install;echo',[string]$payload,[string]$app,[string]'normal')) 'Unexpected elevated sensor mode'
 Reject 'EMPTY_USER' $elev ([object[]]@([string]'Install',[string]$payload,[string]$app,[string]'')) 'argument missing'
 $checks=7
