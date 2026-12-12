@@ -18,11 +18,11 @@ if(-not [IO.File]::Exists($helper) -or -not [IO.File]::Exists($setup)){
 }
 $raw=[IO.File]::ReadAllText($helper)
 $entry='$validatedSensorSid=Assert-SensorPrivilegedBoundary $Mode $PayloadDir $AppRoot $UserId'
-$write='New-Item -ItemType Directory -Force -Path $LogsRoot'
+$write='if($StatusPipe -cnotmatch'
 $idx=$raw.IndexOf($entry,[StringComparison]::Ordinal)
 $at=$raw.IndexOf($write,[StringComparison]::Ordinal)
 if($idx -lt 0 -or $at -lt 0 -or $idx -ge $at){
- throw 'TBME_PRIVILEGED_BOUNDARY_NOT_BEFORE_FIRST_WRITE'
+ throw 'TBME_PRIVILEGED_BOUNDARY_NOT_BEFORE_IPC_HANDSHAKE'
 }
 $tokens=$null;$errors=$null
 [void][Management.Automation.Language.Parser]::ParseFile($helper,[ref]$tokens,[ref]$errors)
@@ -78,7 +78,7 @@ if(-not $compact.Contains('SENSOR_RESOURCE_SHA256_MISMATCH') -or
 $compactEntry=$compact.IndexOf($entry,[StringComparison]::Ordinal)
 $compactWrite=$compact.IndexOf($write,[StringComparison]::Ordinal)
 if($compactWrite -lt 0 -or $compactEntry -ge $compactWrite){
- throw 'TBME_COMPACTED_PREWRITE_BOUNDARY_ORDER_INVALID'
+ throw 'TBME_COMPACTED_PREWRITE_IPC_ORDER_INVALID'
 }
 # Distinct no-execution UAC command-transport negative gate: a deliberately
 # hostile oversized UserId must remain UTF-8/Base64 *data* even in the
@@ -151,6 +151,19 @@ if([IO.File]::Exists($fixture) -or [IO.Directory]::Exists($fixture)){
 }
 if($count -ne 4){throw 'TBME_PRIVILEGED_BOUNDARY_COUNT'}
 'TBME_PRIVILEGED_PREWRITE_BOUNDARY_PASS Cases=4 NO_UAC_OR_OWNER_MUTATION'
+# R080: protected Helper never creates or opens user-owned Logs files.
+foreach($forbidden in @('New-Item -ItemType Directory -Force -Path $LogsRoot',
+  'Add-Content -LiteralPath $LogPath','Set-Content -LiteralPath $ResultPath')){
+ if($raw.Contains($forbidden) -or $compact.Contains($forbidden)){
+  throw 'TBME_ELEVATED_PERUSER_LOG_WRITE_REINTRODUCED'
+ }
+}
+if(-not $compact.Contains('SENSOR_STATUS_CHANNEL_REQUIRED') -or
+   -not $compact.Contains('SENSOR_STATUS_FRAME_TOO_LARGE')){
+ throw 'TBME_IPC_STATUS_INTEGRITY_NOT_EMBEDDED'
+}
+'TBME_AUTHENTICATED_IPC_ONLY_PREWRITE_SOURCE_PASS Cases=3'
+
 # Valid-SID, valid-root negative. Use only disposable hosted Windows user Temp.
 # Neither UAC nor the injected executable is ever invoked.
 $canonicalTemp=Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local\Temp'
