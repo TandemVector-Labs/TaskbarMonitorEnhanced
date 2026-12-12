@@ -276,7 +276,8 @@ internal static partial class SetupProgram
           "$payload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(payload)+"'))\n"+
           "$app=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(appRoot)+"'))\n"+
           "$user=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(user)+"'))\n"+
-          "& ([ScriptBlock]::Create($code)) -Mode '"+mode+"' -PayloadDir $payload -AppRoot $app -UserId $user\n";
+          "& ([ScriptBlock]::Create($code)) -Mode '"+mode+"' -PayloadDir $payload -AppRoot $app -UserId $user"+
+          " -ExpectedBrokerSHA256 '"+brokerHash+"' -ExpectedSupervisorSHA256 '"+supervisorHash+"' -ExpectedBackendZipSHA256 '"+backendZipHash+"'\n";
         string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
         // Preserve the established UTF-16 EncodedCommand path when it fits.
         // Windows Process creation caps the entire command line at 32,767 chars.
@@ -770,6 +771,8 @@ internal static partial class SetupProgram
         string payload=CreatePrivateSensorPayloadDirectory("tbme_setup_");
         Extract("Payload.TaskbarMonitorSensorBroker.exe",Path.Combine(payload,"TaskbarMonitorSensorBroker.exe"));
         Extract("Payload.TaskbarMonitorSensorSupervisor.exe",Path.Combine(payload,"TaskbarMonitorSensorSupervisor.exe"));
+        // Stage the unmodified resource ZIP so the child can pin and hash it.
+        Extract("Payload.LibreHardwareMonitor.zip",Path.Combine(payload,"LibreHardwareMonitor.zip"));
         // The official PawnIO binary is separately licensed. Public OSS Setup never embeds it.
         // A previously installed PawnIO 2.2.0 may be reused; otherwise the sensor helper degrades
         // safely and offers upstream manual installation, without silent driver downloads.

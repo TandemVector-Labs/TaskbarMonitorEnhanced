@@ -36,6 +36,13 @@ if(-not $method){throw 'TBME_BUILT_SETUP_BOOTSTRAP_ABSENT'}
 $profile=[Environment]::GetFolderPath('UserProfile')
 $app=Join-Path $profile 'AppData\Local\TaskbarMonitorEnhanced'
 $payload=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'no-execution-sensor-payload'
+$resourceHash=$type.GetMethod('Sha256Resource',$flags,$null,[Type[]]@([string]),$null)
+if(-not $resourceHash){throw 'TBME_EMBEDDED_RESOURCE_HASH_API_MISSING'}
+$expectedHashes=@(
+ [string]$resourceHash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorSensorBroker.exe')),
+ [string]$resourceHash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorSensorSupervisor.exe')),
+ [string]$resourceHash.Invoke($null,[object[]]@([string]'Payload.LibreHardwareMonitor.zip'))
+)
 $cmd=[string]$method.Invoke($null,[object[]]@([string]'Install',
  [string]$payload,[string]$app,[string]'NeverALegitimateUser'))
 $encodedPrefix='-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '
@@ -58,6 +65,16 @@ $tokens=$null;$errors=$null
 [void][Management.Automation.Language.Parser]::ParseInput($compact,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw ('TBME_COMPACTED_HELPER_PARSE_ERROR_'+$errors[0].Message)}
 if(-not $compact.Contains($entry)){throw 'TBME_EMBEDDED_HELPER_MISSING_ACCOUNT_CHECK'}
+foreach($hash in $expectedHashes){
+ if($hash -cnotmatch '^[0-9A-F]{64}$' -or -not $bootstrap.Contains($hash)){
+  throw 'TBME_EXPECTED_PE_HASH_NOT_TRANSPORTED_TO_ELEVATED_HELPER'
+ }
+}
+if(-not $compact.Contains('SENSOR_RESOURCE_SHA256_MISMATCH') -or
+   -not $compact.Contains('Copy-VerifiedSensorResource') -or
+   -not $compact.Contains('Expand-VerifiedSensorBackend')){
+ throw 'TBME_PINNED_RESOURCE_ADMISSION_MISSING'
+}
 $compactEntry=$compact.IndexOf($entry,[StringComparison]::Ordinal)
 $compactWrite=$compact.IndexOf($write,[StringComparison]::Ordinal)
 if($compactWrite -lt 0 -or $compactEntry -ge $compactWrite){
@@ -163,3 +180,120 @@ try{
  }
 }finally{[IO.Directory]::Delete($fakePayload,$true)}
 'TBME_PAWNIO_INJECTION_PREWRITE_BLOCK_PASS Cases=1 NO_UAC_OR_OWNER_MUTATION'
+# Genuine disposable Windows hosted tamper negative: corrupt PE-staged broker,
+# require refusal BEFORE elevated logs, ProgramFiles, tasks, or OS/UAC mutation.
+$staged=Join-Path $canonicalTemp ('tbme_setup_'+[Guid]::NewGuid().ToString('N'))
+if([IO.Directory]::Exists($staged)){throw 'TBME_HASH_STAGE_COLLISION'}
+[void][IO.Directory]::CreateDirectory($staged)
+try{
+ [IO.File]::WriteAllBytes((Join-Path $staged 'TaskbarMonitorSensorBroker.exe'),
+    [byte[]]@(0x4D,0x5A,0x42,0x41,0x44))
+ $previous=$ErrorActionPreference
+ try{
+  $ErrorActionPreference='Continue'
+  $out=(& $ps -NoProfile -NonInteractive -File $helper -Mode Install -PayloadDir $staged -AppRoot $app -UserId $sid -ExpectedBrokerSHA256 ([string]$expectedHashes[0]) -ExpectedSupervisorSHA256 ([string]$expectedHashes[1]) -ExpectedBackendZipSHA256 ([string]$expectedHashes[2]) 2>&1 | Out-String)
+  $resultCode=$LASTEXITCODE
+ }finally{$ErrorActionPreference=$previous}
+ if($resultCode -eq 0 -or
+    $out.IndexOf('SENSOR_RESOURCE_SHA256_MISMATCH',[StringComparison]::Ordinal) -lt 0){
+  throw ('TBME_TAMPERED_RESOURCE_NOT_REJECTED '+$out)
+ }
+ if(([IO.File]::Exists($logFile) -ne $originalLogExists) -or
+    ($originalLogExists -and (Get-FileHash -LiteralPath $logFile).Hash -cne $originalLogHash)){
+  throw 'TBME_TAMPERED_RESOURCE_PREWRITE_LOG_MODIFIED'
+ }
+}finally{[IO.Directory]::Delete($staged,$true)}
+'TBME_PE_RESOURCE_HASH_PREWRITE_PASS Cases=1 NO_UAC_OR_PRIVILEGED_MUTATION'
+# Separate hosted-only positive and negative resource lease tests. We only
+# dot-source named helper function definitions from trusted repository text;
+# the elevated script's top-level mutation path is NEVER invoked.
+$definitions=@(
+ 'Assert-SensorBoundaryNoReparse',
+ 'Open-VerifiedSensorResource',
+ 'Copy-VerifiedSensorResource',
+ 'Expand-VerifiedSensorBackend'
+)
+$helperTokens=$null;$helperErrors=$null
+$helperAst=[Management.Automation.Language.Parser]::ParseFile($helper,[ref]$helperTokens,[ref]$helperErrors)
+if(@($helperErrors).Count){throw 'TBME_RESOURCE_HELPER_FUNCTION_PARSE_FAILED'}
+foreach($name in $definitions){
+ $found=@($helperAst.FindAll({
+  param($node)
+  $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+   [string]::Equals($node.Name,$name,[StringComparison]::Ordinal)
+ },$true))
+ if($found.Count -ne 1){throw ('TBME_TRUSTED_FUNCTION_SOURCE_MISSING_'+$name)}
+ . ([ScriptBlock]::Create([string]$found[0].Extent.Text))
+}
+$bench=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) (
+ 'tbme-sensor-resource-lease-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+if([IO.Directory]::Exists($bench)){throw 'TBME_RESOURCE_LEASE_FIXTURE_COLLISION'}
+[void][IO.Directory]::CreateDirectory($bench)
+try{
+ $inputPath=Join-Path $bench 'fixture-broker.bin'
+ $targetPath=Join-Path $bench 'fixture-broker-copy.bin'
+ [IO.File]::WriteAllBytes($inputPath,[Text.Encoding]::UTF8.GetBytes('trusted-source-pinned'))
+ $hash=(Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash
+ $lease=Open-VerifiedSensorResource $inputPath $hash
+ try{
+  Copy-VerifiedSensorResource $lease $targetPath
+  if((Get-FileHash -LiteralPath $targetPath).Hash -cne $hash){
+   throw 'TBME_PINNED_BROKER_STREAM_COPY_MISMATCH'
+  }
+  $renameDenied=$false
+  try{[IO.File]::Move($inputPath,($inputPath+'.moved'))}
+  catch [IO.IOException]{$renameDenied=$true}
+  catch [UnauthorizedAccessException]{$renameDenied=$true}
+  if(-not $renameDenied){throw 'TBME_PINNED_BROKER_RENAME_ALLOWED'}
+ }finally{$lease.Dispose()}
+ [IO.File]::Move($inputPath,($inputPath+'.moved'))
+ $zipPath=Join-Path $bench 'fixture-backend.zip'
+ Add-Type -AssemblyName System.IO.Compression
+ $disk=[IO.FileStream]::new($zipPath,[IO.FileMode]::Create,
+   [IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ try{
+  $archive=[IO.Compression.ZipArchive]::new($disk,[IO.Compression.ZipArchiveMode]::Create,$true)
+  try{
+   $entry=$archive.CreateEntry('LibreHardwareMonitorLib.dll')
+   $content=[Text.Encoding]::UTF8.GetBytes('trusted-lib-bytes')
+   $payload=$entry.Open()
+   try{$payload.Write($content,0,$content.Length)}finally{$payload.Dispose()}
+  }finally{$archive.Dispose()}
+ }finally{$disk.Dispose()}
+ $trustedZipHash=(Get-FileHash -LiteralPath $zipPath).Hash
+ $backend=Open-VerifiedSensorResource $zipPath $trustedZipHash
+ $backendDir=Join-Path $bench 'safe-backend'
+ [void][IO.Directory]::CreateDirectory($backendDir)
+ try{Expand-VerifiedSensorBackend $backend $backendDir}
+ finally{$backend.Dispose()}
+ if([IO.File]::ReadAllText((Join-Path $backendDir 'LibreHardwareMonitorLib.dll')) -cne 'trusted-lib-bytes'){
+  throw 'TBME_PINNED_BACKEND_EXTRACTION_MISMATCH'
+ }
+ $malicious=Join-Path $bench 'malicious-backend.zip'
+ $disk=[IO.FileStream]::new($malicious,[IO.FileMode]::Create,
+   [IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+ try{
+  $archive=[IO.Compression.ZipArchive]::new($disk,[IO.Compression.ZipArchiveMode]::Create,$true)
+  try{
+   $entry=$archive.CreateEntry('../escape-marker.bin')
+   $payload=$entry.Open()
+   try{$payload.WriteByte(42)}finally{$payload.Dispose()}
+  }finally{$archive.Dispose()}
+ }finally{$disk.Dispose()}
+ $evilHash=(Get-FileHash -LiteralPath $malicious).Hash
+ $evil=Open-VerifiedSensorResource $malicious $evilHash
+ $evilDir=Join-Path $bench 'evil-root'
+ [void][IO.Directory]::CreateDirectory($evilDir)
+ $refused=$false
+ try{
+  try{Expand-VerifiedSensorBackend $evil $evilDir}
+  catch{
+   if($_.Exception.Message -like '*SENSOR_BACKEND_ENTRY_TRAVERSAL_REFUSED*'){$refused=$true}
+   else{throw}
+  }
+ }finally{$evil.Dispose()}
+ if(-not $refused -or [IO.File]::Exists((Join-Path $bench 'escape-marker.bin'))){
+  throw 'TBME_BACKEND_ARCHIVE_TRAVERSAL_NOT_REFUSED'
+ }
+}finally{[IO.Directory]::Delete($bench,$true)}
+'TBME_PINNED_RESOURCE_RUNTIME_CONTRACT_PASS Cases=3 NO_UAC_OR_OWNER_MUTATION'
