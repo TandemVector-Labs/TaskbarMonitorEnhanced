@@ -84,6 +84,14 @@ jobs:
           & $osPS -NoProfile -NonInteractive -File ./build/Test-InstallerInvocationSafety-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Pinned sensor/Main/deferred-cleanup source admission failed' }
 
+      - name: R326 actual pinned CreateProcess signed OS fixture (disposable Windows)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf)) { throw 'R326 trusted OS PowerShell unavailable' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R326-RealPinnedMainLaunch-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R326 real pinned CreateProcess signed fixture failed' }
+
       - name: Privileged sensor prewrite identity boundary and compact-source parse (4 negatives)
         shell: pwsh
         run: |
