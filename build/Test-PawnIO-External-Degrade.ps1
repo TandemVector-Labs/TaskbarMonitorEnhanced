@@ -22,8 +22,52 @@ $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tok,[ref]
 if($errs.Count -ne 0){throw 'R85 HELPER HAS PARSER ERRORS'}
 $funcs=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq 'Get-PawnIOVersion'},$true))
 if($funcs.Count -ne 1){throw 'R85 EXACT FUNCTION REPLACEMENT AMBIGUOUS'}
+$preflightFns=@($ast.FindAll({param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -ceq 'Assert-SensorPrivilegedBoundary'},$true))
+if($preflightFns.Count -ne 1){throw 'R85 PRIVILEGED PREFLIGHT SOURCE MISSING OR AMBIGUOUS'}
+$preCall='$validatedSensorSid=Assert-SensorPrivilegedBoundary $Mode $PayloadDir $AppRoot $UserId'
+$writeMark='New-Item -ItemType Directory -Force -Path $LogsRoot'
+$preAt=$source.IndexOf($preCall,[StringComparison]::Ordinal)
+$writeAt=$source.IndexOf($writeMark,[StringComparison]::Ordinal)
+if($preAt -lt 0 -or $writeAt -lt 0 -or $preAt -ge $writeAt){
+    throw 'R85 PRIVILEGED PREFLIGHT NOT BEFORE LIVE LOG/RESULT MUTATION'
+}
 $node=$funcs[0]
+$preNode=$preflightFns[0]
+if($preNode.Extent.EndOffset -ge $node.Extent.StartOffset){
+    throw 'R85 PREFLIGHT MOCK OFFSET ORDER INVALID'
+}
+# FIRST replace later PawnIO discovery AST node, then earlier boundary AST node
+# with a fixture-only mock. The live helper is never rewritten or executed.
 $mocked=$source.Substring(0,$node.Extent.StartOffset)+"function Get-PawnIOVersion { return '' }"+$source.Substring($node.Extent.EndOffset)
+$fixtureBoundary=@'
+function Assert-SensorPrivilegedBoundary(
+  [string]$RequestedMode,[string]$RequestedPayload,[string]$RequestedAppRoot,[string]$RequestedUser
+){
+  # This file exists ONLY inside the R85 transient fixture, not the Setup PE.
+  # It cannot admit any live user, UAC account or location.
+  if($RequestedMode -cne 'Install' -or
+     $RequestedUser -cne 'R85_TEST_FIXTURE_NO_DRIVER'){
+    throw 'R85_MOCK_USER_OR_MODE_REFUSED'
+  }
+  $fixture=[IO.Path]::GetFullPath((Split-Path -Parent $PSCommandPath))
+  if([IO.Path]::GetFileName($fixture) -cne '_r85_external_degrade_test'){
+    throw 'R85_MOCK_NOT_IN_DEDICATED_FIXTURE'
+  }
+  $expectedPayload=[IO.Path]::GetFullPath((Join-Path $fixture 'payload'))
+  $expectedApp=[IO.Path]::GetFullPath((Join-Path $fixture 'local_app'))
+  if(-not [string]::Equals([IO.Path]::GetFullPath($RequestedPayload),
+       $expectedPayload,[StringComparison]::OrdinalIgnoreCase) -or
+     -not [string]::Equals([IO.Path]::GetFullPath($RequestedAppRoot),
+       $expectedApp,[StringComparison]::OrdinalIgnoreCase)){
+    throw 'R85_MOCK_PATH_OUTSIDE_DISPOSABLE_FIXTURE'
+  }
+  return 'R85_DISPOSABLE_FIXTURE_ONLY'
+}
+'@
+$mocked=$mocked.Substring(0,$preNode.Extent.StartOffset)+$fixtureBoundary+$mocked.Substring($preNode.Extent.EndOffset)
+$tokVerify=$null;$errVerify=$null
+[void][Management.Automation.Language.Parser]::ParseInput($mocked,[ref]$tokVerify,[ref]$errVerify)
+if($errVerify.Count){throw 'R85 MOCK_HELPER_HAS_PARSER_ERRORS'}
 $done=$false
 try {
     New-Item -ItemType Directory -Path $Payload -Force -ErrorAction Stop|Out-Null
