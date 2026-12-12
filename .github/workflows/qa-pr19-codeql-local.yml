@@ -129,7 +129,9 @@ jobs:
               $primary=RepoCodeLocation $item.locations[0].physicalLocation
             }
             $first='UNKNOWN';$last='UNKNOWN';$hops=0
-            if(@($item.codeFlows).Count -gt 0 -and
+            if($null -ne $item.codeFlows -and
+               @($item.codeFlows).Count -gt 0 -and
+               $null -ne $item.codeFlows[0].threadFlows -and
                @($item.codeFlows[0].threadFlows).Count -gt 0){
               $flow=@($item.codeFlows[0].threadFlows[0].locations)
               $hops=$flow.Count
