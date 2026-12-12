@@ -53,6 +53,15 @@ $appProperty=$type.GetProperty('AppRoot',$flags)
 if(-not $appProperty){throw 'TBME_CANONICAL_APPROOT_MISSING'}
 $app=[string]$appProperty.GetValue($null,$null)
 if(-not [IO.Path]::IsPathRooted($app)){throw 'TBME_NONCANONICAL_APPROOT'}
+$rootMethod=Method 'CanonicalAppRootFromKnownFolders' ([Type[]]@([string],[string]))
+$knownLocal=[Environment]::GetFolderPath('LocalApplicationData')
+$knownProfile=[Environment]::GetFolderPath('UserProfile')
+$canonicalRoot=[string]$rootMethod.Invoke($null,[object[]]@([string]$knownLocal,[string]$knownProfile))
+if(-not [string]::Equals($canonicalRoot,$app,[StringComparison]::OrdinalIgnoreCase)){
+ throw 'TBME_KNOWNFOLDER_CANONICAL_ROOT_DIFFERS_FROM_PRODUCTION'
+}
+Reject 'REDIRECTED_LOCALAPPDATA' $rootMethod ([object[]]@([string](Join-Path $knownProfile 'AppData\Roaming'),[string]$knownProfile)) 'LocalAppData is not the canonical'
+Reject 'UNC_KNOWNFOLDER' $rootMethod ([object[]]@([string]'\\malicious\share',[string]$knownProfile)) 'rejects UNC'
 $hostExe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 if(-not [IO.File]::Exists($hostExe)){throw 'TBME_OS_POWERSHELL_NOT_PRESENT'}
 $payload=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'no-execution-sensor-payload'
@@ -76,7 +85,7 @@ if(-not $decoded.Contains($userBase64) -or -not $decoded.Contains($payloadBase64
 }
 Reject 'BAD_MODE' $elev ([object[]]@([string]'Install;echo',[string]$payload,[string]$app,[string]'normal')) 'Unexpected elevated sensor mode'
 Reject 'EMPTY_USER' $elev ([object[]]@([string]'Install',[string]$payload,[string]$app,[string]'')) 'argument missing'
-$checks=4
+$checks=7
 $process=[Diagnostics.Process]::GetCurrentProcess()
 try{
  $ownerPi=[Diagnostics.ProcessStartInfo]$cleanup.Invoke($null,[object[]]@(
@@ -131,5 +140,5 @@ try{
   $checks++
  }finally{$lease.Dispose()}
 }finally{[IO.Directory]::Delete($fixture,$true)}
-if($checks -ne 12){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
-'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=12 NO_EXECUTION_OR_OWNER_MUTATION'
+if($checks -ne 15){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
+'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=15 NO_EXECUTION_OR_OWNER_MUTATION'

@@ -137,7 +137,11 @@ internal static partial class SetupProgram
         CheckRootAncestorsNoReparse(payload);
         return payload;
     }
-    static string AppRoot { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppFolder); } }
+    static string AppRoot {
+        get { return CanonicalAppRootFromKnownFolders(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)); }
+    }
     static string AppExe { get { return Path.Combine(AppRoot,"TaskbarMonitorEnhanced.exe"); } }
     static string SensorResultPath { get { return Path.Combine(AppRoot,"Logs","sensor_install_result.json"); } }
     static string MainLaunchMode="PENDING";

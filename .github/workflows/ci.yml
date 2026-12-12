@@ -76,7 +76,7 @@ jobs:
           & $winPS -NoProfile -NonInteractive -File ./build/Test-InstallerShortcut-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer COM shortcut or foreign-link safety regression failed' }
 
-      - name: R298 R317 R321 exact compiled installer invocation guards (12 native negatives)
+      - name: R298 R317 R321 exact compiled installer invocation guards (15 native negatives)
         shell: pwsh
         run: |
           $osPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
