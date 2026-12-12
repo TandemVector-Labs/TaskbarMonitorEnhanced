@@ -96,8 +96,13 @@ if(-not $body.StartsWith('"& { ',[StringComparison]::Ordinal) -or
 }
 $body=$body.Substring(1,$body.Length-2)
 $hostileB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($hostileUser))
+# R080 uses a fixed, source-embedded UTF-8/Base64 decoder helper, while the
+# earlier transport inlined the same call. Require this EXACT decoder body,
+# the hostile value only as opaque Base64 data, and absence of raw tokens.
+$trustedDecoder='function d($s){[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($s))}'
 if($body.Contains($hostileUser) -or
-   -not $body.Contains("FromBase64String('"+$hostileB64+"')")){
+   -not $body.Contains("d('"+$hostileB64+"')") -or
+   -not $body.Contains($trustedDecoder)){
  throw 'TBME_LONG_UAC_USER_ESCAPED_BASE64_DATA_ONLY_TRANSPORT'
 }
 $astTokens=$null;$astErrors=$null
