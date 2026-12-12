@@ -8,6 +8,8 @@ using System.IO;
 using System.Globalization;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
@@ -542,6 +544,96 @@ internal static partial class SetupProgram
         }
     }
 
+    // Pinned native directory identities protect the entire ancestor chain against
+    // rename/reparse substitution while the SHA-pinned Main is handed to CreateProcess.
+    // No inherited handles, no Delete sharing, no OS or owner-desktop mutation.
+    sealed class MainLaunchDirectoryPins : IDisposable
+    {
+        const uint ReadAttributes=0x80, ShareReadWrite=3, OpenExisting=3;
+        const uint BackupSemantics=0x02000000, OpenReparsePoint=0x00200000;
+        const uint DirectoryAttribute=0x10, ReparseAttribute=0x400;
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileAttributeTagInfo { public uint Attributes; public uint ReparseTag; }
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, EntryPoint="CreateFileW", SetLastError=true)]
+        static extern SafeFileHandle CreateDirectoryHandle(string path,uint access,uint share,
+            IntPtr security,uint creation,uint flags,IntPtr templateFile);
+        [DllImport("kernel32.dll", EntryPoint="GetFileInformationByHandleEx", SetLastError=true)]
+        static extern bool GetAttributeTag(SafeFileHandle handle,int infoClass,
+            out FileAttributeTagInfo info,uint size);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, EntryPoint="GetFinalPathNameByHandleW", SetLastError=true)]
+        static extern uint GetFinalPath(SafeFileHandle handle,StringBuilder text,uint size,uint flags);
+        readonly List<SafeFileHandle> handles=new List<SafeFileHandle>();
+
+        public MainLaunchDirectoryPins(string executable)
+        {
+            if(String.IsNullOrWhiteSpace(executable) || !Path.IsPathRooted(executable))
+                throw new InvalidDataException("Pinned Main ancestry requires an absolute executable.");
+            string path=Path.GetFullPath(executable);
+            if(!Regex.IsMatch(path,@"^[A-Za-z]:\\") || path.StartsWith(@"\\",StringComparison.Ordinal))
+                throw new InvalidDataException("Pinned Main ancestry rejects remote or device roots.");
+            List<string> ancestors=new List<string>();
+            string cursor=Path.GetDirectoryName(path);
+            while(!String.IsNullOrWhiteSpace(cursor))
+            {
+                ancestors.Add(cursor);
+                string parent=Path.GetDirectoryName(cursor);
+                if(String.IsNullOrWhiteSpace(parent) || String.Equals(cursor,parent,StringComparison.OrdinalIgnoreCase))
+                    break;
+                cursor=parent;
+            }
+            if(ancestors.Count<1 || ancestors.Count>64)
+                throw new InvalidDataException("Pinned Main ancestor depth is invalid.");
+            ancestors.Reverse();
+            try{
+                foreach(string ancestor in ancestors)PinDirectory(ancestor);
+            }catch{Dispose();throw;}
+        }
+
+        void PinDirectory(string expected)
+        {
+            SafeFileHandle h=CreateDirectoryHandle(expected,ReadAttributes,ShareReadWrite,
+                IntPtr.Zero,OpenExisting,BackupSemantics|OpenReparsePoint,IntPtr.Zero);
+            if(h==null || h.IsInvalid)
+            {
+                int error=Marshal.GetLastWin32Error();
+                if(h!=null)h.Dispose();
+                throw new IOException("Pinned Main ancestor open failed: "+error);
+            }
+            try
+            {
+                FileAttributeTagInfo tag;
+                if(!GetAttributeTag(h,9,out tag,(uint)Marshal.SizeOf(typeof(FileAttributeTagInfo))))
+                    throw new IOException("Pinned Main ancestor tag query failed: "+Marshal.GetLastWin32Error());
+                if((tag.Attributes&DirectoryAttribute)==0 || (tag.Attributes&ReparseAttribute)!=0)
+                    throw new IOException("Pinned Main ancestor is not a directory or is a reparse point.");
+                StringBuilder name=new StringBuilder(4096);
+                uint n=GetFinalPath(h,name,(uint)name.Capacity,0);
+                if(n==0 || n>=name.Capacity)
+                    throw new IOException("Pinned Main ancestor final-name query failed.");
+                string actual=name.ToString();
+                if(!actual.StartsWith(@"\\?\",StringComparison.Ordinal))
+                    throw new IOException("Pinned Main ancestor has no canonical drive identity.");
+                actual=actual.Substring(4).TrimEnd(Path.DirectorySeparatorChar);
+                string wanted=Path.GetFullPath(expected).TrimEnd(Path.DirectorySeparatorChar);
+                if(!String.Equals(actual,wanted,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Pinned Main ancestor has a redirected native identity.");
+                handles.Add(h);
+            }
+            catch{h.Dispose();throw;}
+        }
+
+        public void Dispose()
+        {
+            for(int i=handles.Count-1;i>=0;i--)handles[i].Dispose();
+            handles.Clear();
+        }
+    }
+
+    static MainLaunchDirectoryPins PinMainLaunchAncestors(string executable)
+    {
+        return new MainLaunchDirectoryPins(executable);
+    }
+
     static FileStream OpenPinnedVerifiedMainForLaunch(
         string candidate,string expectedRoot,string embeddedMainSHA)
     {
@@ -591,7 +683,8 @@ internal static partial class SetupProgram
     // Explicitly create the exact SHA-verified Main as a process with no
     // arguments, no shell association, and no implicit executable search.
     // Pinned file bytes are guarded by OpenPinnedVerifiedMainForLaunch.
-    // User-writable ancestor directory swap races remain a distinct gate.
+    // Production wraps the file pin and Process.Start inside MainLaunchDirectoryPins;
+    // owner ACL custody and native signed-install admission remain separate gates.
     static ProcessStartInfo BuildPinnedMainProcessInfo(FileStream pinned,string expectedRoot)
     {
         if(pinned==null || !pinned.CanRead || String.IsNullOrWhiteSpace(expectedRoot) ||
@@ -950,6 +1043,7 @@ internal static partial class SetupProgram
             try
             {
                 // Reuse the proven R321/R326 byte-pinned, direct CreateProcess launch.
+                using(MainLaunchDirectoryPins directoryPins=PinMainLaunchAncestors(AppExe))
                 using(FileStream pinned=OpenPinnedVerifiedMainForLaunch(
                     AppExe,AppRoot,Sha256Resource("Payload.TaskbarMonitorEnhanced.exe")))
                 {

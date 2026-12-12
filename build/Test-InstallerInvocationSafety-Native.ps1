@@ -48,6 +48,10 @@ $elev=Method 'BuildElevatedSensorProcessInfo' ([Type[]]@([string],[string],[stri
 $cleanup=Method 'BuildDeferredUninstallCleanupProcessInfo' ([Type[]]@([string],[int],[long]))
 $pinned=Method 'OpenPinnedVerifiedMainForLaunch' ([Type[]]@([string],[string],[string]))
 $launch=Method 'BuildPinnedMainProcessInfo' ([Type[]]@([IO.FileStream],[string]))
+$pinAnc=Method 'PinMainLaunchAncestors' ([Type[]]@([string]))
+if(-not $source.Contains('using(MainLaunchDirectoryPins directoryPins=PinMainLaunchAncestors(AppExe))')){
+ throw 'TBME_MAIN_LAUNCH_ANCESTOR_PINS_NOT_WIRED'
+}
 $hash=Method 'Sha256Resource' ([Type[]]@([string]))
 $appProperty=$type.GetProperty('AppRoot',$flags)
 if(-not $appProperty){throw 'TBME_CANONICAL_APPROOT_MISSING'}
@@ -152,6 +156,30 @@ try{
   throw 'TBME_JUNCTION_TARGET_MODIFIED_BY_NEGATIVE_TEST'
  }
  $checks+=2
+ $swapParent=Join-Path $fixture 'swap-parent'
+ $swapChild=Join-Path $swapParent 'programs'
+ [void][IO.Directory]::CreateDirectory($swapChild)
+ $swapDestination=$swapParent+'-moved'
+ $pinLease=[IDisposable]$pinAnc.Invoke($null,[object[]]@([string](Join-Path $swapChild 'TaskbarMonitorEnhanced.exe')))
+ try{
+  $renameDenied=$false
+  try{[IO.Directory]::Move($swapParent,$swapDestination)}
+  catch [IO.IOException]{$renameDenied=$true}
+  catch [UnauthorizedAccessException]{$renameDenied=$true}
+  if(-not $renameDenied){throw 'TBME_MAIN_PINNED_ANCESTOR_RENAME_ALLOWED'}
+ }finally{$pinLease.Dispose()}
+ # Discriminating release control: exactly the same synthetic rename is possible
+ # once the handles are closed. No installed or unrelated directory is touched.
+ [IO.Directory]::Move($swapParent,$swapDestination)
+ [IO.Directory]::Move($swapDestination,$swapParent)
+ $checks++
+ $linkedAncestor=Join-Path $fixture 'pinned-ancestor-junction'
+ $null=New-Item -ItemType Junction -Path $linkedAncestor -Target $fakeTarget -ErrorAction Stop
+ try{
+  Reject 'PINNED_MAIN_ANCESTOR_JUNCTION' $pinAnc ([object[]]@(
+   [string](Join-Path $linkedAncestor 'TaskbarMonitorEnhanced.exe'))) 'reparse point'
+ }finally{[IO.Directory]::Delete($linkedAncestor)}
+ $checks++
  $copy=Join-Path $fixture 'TaskbarMonitorEnhanced.exe'
  [IO.File]::Copy($main,$copy,$false)
  $expected=[string]$hash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorEnhanced.exe'))
@@ -176,5 +204,5 @@ try{
   $checks++
  }finally{$lease.Dispose()}
 }finally{[IO.Directory]::Delete($fixture,$true)}
-if($checks -ne 17){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
-'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=17 NO_EXECUTION_OR_OWNER_MUTATION'
+if($checks -ne 19){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
+'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=19 NO_EXECUTION_OR_OWNER_MUTATION'
