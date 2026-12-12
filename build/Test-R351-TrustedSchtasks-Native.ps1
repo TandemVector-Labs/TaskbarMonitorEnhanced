@@ -6,7 +6,7 @@ if($PSVersionTable.PSEdition -cne 'Desktop' -or
    $env:GITHUB_ACTIONS -cne 'true' -or
    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:RUNNER_OS -cne 'Windows' -or
-   $env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/TaskbarMonitorEnhanced' -or
+   [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -or
    (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){
     throw 'R351_REQUIRES_EXACT_GITHUB_HOSTED_WINDOWS_SOURCE'
 }
@@ -27,10 +27,22 @@ function Resolve-Host([string]$system){
     $args[0]=$system
     return [string]$resolve.Invoke($null,$args)
 }
-function Refuse([string]$name,[string]$input){
+function Refuse([string]$name,[string]$probePath){
+    # PowerShell's automatic $input pipeline enumerator must never shadow
+    # a named argument: assert that each negative reaches its own path.
+    if($name -ceq 'RELATIVE_SYSTEM_PARENT_REFUSED' -and $probePath -cne 'relative'){
+        throw 'R351_RELATIVE_PATH_FIXTURE_NOT_BOUND'
+    }
+    if($name -ceq 'MISSING_SYSTEM_PARENT_REFUSED' -and
+       !$probePath.EndsWith('missing',[StringComparison]::OrdinalIgnoreCase)){
+        throw 'R351_MISSING_PATH_FIXTURE_NOT_BOUND'
+    }
+    if($name -ceq 'EMPTY_SYSTEM_PARENT_REFUSED' -and $probePath -cne ''){
+        throw 'R351_EMPTY_PATH_FIXTURE_NOT_BOUND'
+    }
     $rejected=$false
     try{
-        $result=Resolve-Host $input
+        $result=Resolve-Host $probePath
         throw ('R351_UNTRUSTED_PATH_ACCEPTED_'+$name+'_'+$result)
     }catch{
         $cause=$_.Exception

@@ -6,7 +6,7 @@ if($PSVersionTable.PSEdition -cne 'Desktop' -or
    $env:GITHUB_ACTIONS -cne 'true' -or
    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    $env:RUNNER_OS -cne 'Windows' -or
-   $env:GITHUB_REPOSITORY -cne 'TandemVector-Labs/TaskbarMonitorEnhanced' -or
+   [string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY) -or
    (git rev-parse HEAD).Trim() -cne $env:GITHUB_SHA){
     throw 'R352_ONLY_EXACT_GITHUB_HOSTED_WINDOWS'
 }
