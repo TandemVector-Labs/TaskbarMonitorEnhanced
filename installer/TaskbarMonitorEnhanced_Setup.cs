@@ -431,6 +431,18 @@ internal static partial class SetupProgram
         }
     }
 
+    static bool DeleteOwnedShortcut(string path,string expectedTarget,string expectedArguments)
+    {
+        if(!IsOwnedShortcut(path,expectedTarget,expectedArguments))
+            return false;
+        try
+        {
+            File.Delete(Path.GetFullPath(path));
+            return !File.Exists(path);
+        }
+        catch{return false;}
+    }
+
     static bool ShortcutNameOccupied(string path)
     {
         if(String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
