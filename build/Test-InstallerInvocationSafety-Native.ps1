@@ -97,7 +97,11 @@ try{
  $cleanupScript=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(
     $ownerPi.Arguments.Split(' ')[-1]))
  $rootB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($app))
- if(-not $cleanupScript.Contains($rootB64) -or
+ if($cleanupScript.Contains($rootB64) -or
+    $cleanupScript.Contains('__ROOT_B64__') -or
+    -not $cleanupScript.Contains('$expectedLocal=') -or
+    -not $cleanupScript.Contains('$expectedRoot=') -or
+    -not $cleanupScript.Contains('TBME_CLEANUP_ROOT_NOT_CANONICAL') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_ANCESTOR_REPARSE') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_PATH_ESCAPED_OWNER_ROOT') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_WRONG_EFFECTIVE_TOKEN') -or

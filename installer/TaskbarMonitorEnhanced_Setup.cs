@@ -980,10 +980,8 @@ internal static partial class SetupProgram
         string sid=WindowsIdentity.GetCurrent().User.Value;
         if(!Regex.IsMatch(sid,@"^S-1-5-21-(?:\d+-){3}\d+$"))
             throw new InvalidDataException("Uninstall cleanup refuses a noninteractive token.");
-        string rootBlob=Base64Utf8Argument(canonical);
         string script=@"Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ROOT_B64__'))
 $expectedSid='__OWNER_SID__'
 $expectedPid=[int]__PROCESS_ID__
 $expectedStart=[long]__START_TICKS__
@@ -995,8 +993,7 @@ $local=[IO.Path]::GetFullPath([Environment]::GetFolderPath('LocalApplicationData
 $expectedLocal=[IO.Path]::GetFullPath([IO.Path]::Combine($profile,'AppData','Local')).TrimEnd('\')
 $expectedRoot=[IO.Path]::GetFullPath([IO.Path]::Combine($local,'TaskbarMonitorEnhanced'))
 if($profile.StartsWith('\\') -or $local.StartsWith('\\') -or
-   -not [string]::Equals($local,$expectedLocal,[StringComparison]::OrdinalIgnoreCase) -or
-   -not [string]::Equals([IO.Path]::GetFullPath($root),$expectedRoot,[StringComparison]::OrdinalIgnoreCase)){
+   -not [string]::Equals($local,$expectedLocal,[StringComparison]::OrdinalIgnoreCase)){
     throw 'TBME_CLEANUP_ROOT_NOT_CANONICAL'
 }
 try{
@@ -1148,8 +1145,7 @@ foreach($dir in ($dirs|Sort-Object Length -Descending)){
 }
 }finally{$lease.Dispose()}
 ";
-        script=script.Replace("__ROOT_B64__",rootBlob)
-                     .Replace("__OWNER_SID__",sid)
+        script=script.Replace("__OWNER_SID__",sid)
                      .Replace("__PROCESS_ID__",parentPid.ToString(CultureInfo.InvariantCulture))
                      .Replace("__START_TICKS__",parentStartUtcTicks.ToString(CultureInfo.InvariantCulture));
         string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
