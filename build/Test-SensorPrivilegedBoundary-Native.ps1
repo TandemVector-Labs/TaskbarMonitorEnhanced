@@ -63,6 +63,40 @@ $compactWrite=$compact.IndexOf($write,[StringComparison]::Ordinal)
 if($compactWrite -lt 0 -or $compactEntry -ge $compactWrite){
  throw 'TBME_COMPACTED_PREWRITE_BOUNDARY_ORDER_INVALID'
 }
+# Distinct no-execution UAC command-transport negative gate: a deliberately
+# hostile oversized UserId must remain UTF-8/Base64 *data* even in the
+# PowerShell 5.1 -Command fallback. Never run this generated command or UAC.
+$hostileUser='name''"; & Write-Output TBME_INJECTION; #'+('X'*3072)
+$fallback=[string]$method.Invoke($null,[object[]]@(
+ [string]'Install',[string]$payload,[string]$app,[string]$hostileUser))
+if(-not $fallback.StartsWith($commandPrefix,[StringComparison]::Ordinal)){
+ throw 'TBME_LONG_UAC_COMMAND_FALLBACK_NOT_REACHED'
+}
+$body=$fallback.Substring($commandPrefix.Length)
+if(-not $body.StartsWith('"& { ',[StringComparison]::Ordinal) -or
+   -not $body.EndsWith(' }"',[StringComparison]::Ordinal)){
+ throw 'TBME_LONG_UAC_COMMAND_SCRIPT_WRAPPER_INVALID'
+}
+$body=$body.Substring(1,$body.Length-2)
+$hostileB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($hostileUser))
+if($body.Contains($hostileUser) -or
+   -not $body.Contains("FromBase64String('"+$hostileB64+"')")){
+ throw 'TBME_LONG_UAC_USER_ESCAPED_BASE64_DATA_ONLY_TRANSPORT'
+}
+$astTokens=$null;$astErrors=$null
+[void][Management.Automation.Language.Parser]::ParseInput($body,[ref]$astTokens,[ref]$astErrors)
+if(@($astErrors).Count){throw ('TBME_LONG_UAC_FALLBACK_PARSE_ERROR_'+$astErrors[0].Message)}
+$limitRejected=$false
+try{
+ $null=$method.Invoke($null,[object[]]@(
+  [string]'Install',[string]$payload,[string]$app,[string]('X'*4097)))
+}catch{
+ if($_.Exception.GetBaseException().Message -like '*argument missing or too long*'){
+  $limitRejected=$true
+ }else{throw}
+}
+if(-not $limitRejected){throw 'TBME_OVERSIZED_UAC_ARGUMENT_NOT_REJECTED'}
+'TBME_UAC_FALLBACK_DATA_ONLY_PASS Cases=2 NO_UAC_OR_CODE_EXECUTION'
 $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 if(-not [IO.File]::Exists($ps)){throw 'TBME_WINPS_51_NOT_FOUND'}
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
