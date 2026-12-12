@@ -88,5 +88,34 @@ try{
     }else{throw 'R352_OWNED_TEST_CLEANUP_REFUSED'}
 }
 Pass 'FOREIGN_FAKE_EXECUTABLES_REMOVED_WITHOUT_LAUNCH'
-if($checks.Count -ne 7){throw ('R352_CHECK_COUNT_'+$checks.Count)}
-'R352_PINNED_UI_SYSTEM_TOOLS_NO_PATH_SHADOW=7/7'
+
+# Specific negative regressions for the two deliberate UI destinations.
+# No Explorer process is launched in these reflection-only checks.
+$localRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'TaskbarMonitorEnhanced'
+$rootSpec=[Diagnostics.ProcessStartInfo]$explorer.Invoke($null,[object[]]@([string]$localRoot))
+if($rootSpec.Arguments -cne ('"'+[IO.Path]::GetFullPath($localRoot)+'"') -or
+   $rootSpec.FileName -cne $win){throw 'R352_KNOWN_APP_ROOT_NOT_ADMITTED'}
+Pass 'ONLY_KNOWN_APP_ROOT_ADMITTED'
+function Reject-Explorer([string]$name,[string]$untrusted){
+    $refused=$false
+    try {
+        $null=$explorer.Invoke($null,[object[]]@($untrusted))
+        throw ('R352_UNTRUSTED_FOLDER_ADMITTED_'+$name)
+    } catch {
+        $cause=$_.Exception
+        while($cause.InnerException){$cause=$cause.InnerException}
+        if($cause.Message -like 'R352_UNTRUSTED_FOLDER_ADMITTED_*'){throw $cause}
+        if($cause -isnot [IO.InvalidDataException]){
+            throw ('R352_WRONG_FOLDER_REFUSAL_'+$name+'_'+$cause.GetType().FullName)
+        }
+        $refused=$true
+    }
+    if(!$refused){throw ('R352_FOLDER_FAIL_OPEN_'+$name)}
+    Pass $name
+}
+Reject-Explorer 'FOREIGN_SYSTEM_FOLDER_REFUSED' ([Environment]::SystemDirectory)
+Reject-Explorer 'FOREIGN_SIBLING_FOLDER_REFUSED' (Join-Path $localRoot 'Unrelated')
+Reject-Explorer 'RELATIVE_EXPLORER_TARGET_REFUSED' '..\other'
+Reject-Explorer 'QUOTE_IN_EXPLORER_TARGET_REFUSED' ($localRoot+'"'+'other')
+if($checks.Count -ne 12){throw ('R352_CHECK_COUNT_'+$checks.Count)}
+'R352_PINNED_UI_SYSTEM_TOOLS_NO_PATH_SHADOW=12/12'

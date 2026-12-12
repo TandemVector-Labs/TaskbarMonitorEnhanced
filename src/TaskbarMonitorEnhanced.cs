@@ -102,12 +102,26 @@ namespace TaskbarMonitorEnhanced
         }
         internal static ProcessStartInfo Explorer(string folder)
         {
+            // The UI can request only its two OS-known application folders.
+            // Never serialize an arbitrary caller path into shell arguments.
             if(String.IsNullOrWhiteSpace(folder) || !Path.IsPathRooted(folder) ||
                folder.IndexOf('"')>=0)
                 throw new InvalidDataException("Explorer target is not a canonical folder path.");
-            string full=Path.GetFullPath(folder);
-            return new ProcessStartInfo(RequireSystemExecutable(
-                Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"))
+            string approved;
+            if(String.Equals(folder,AppPaths.Root,StringComparison.OrdinalIgnoreCase))
+                approved=AppPaths.Root;
+            else if(String.Equals(folder,AppPaths.Logs,StringComparison.OrdinalIgnoreCase))
+                approved=AppPaths.Logs;
+            else
+                throw new InvalidDataException("Explorer target is outside application folders.");
+            string full=Path.GetFullPath(approved);
+            // Derive Windows from the OS-owned SystemDirectory rather than a
+            // mutable environment-variable-derived special-folder lookup.
+            string system=Environment.SystemDirectory;
+            if(String.IsNullOrWhiteSpace(system)||!Path.IsPathRooted(system))
+                throw new InvalidDataException("System directory is unavailable.");
+            string windows=Path.GetDirectoryName(Path.GetFullPath(system));
+            return new ProcessStartInfo(RequireSystemExecutable(windows,"explorer.exe"))
             { UseShellExecute=true, Arguments="\""+full+"\"" };
         }
     }
