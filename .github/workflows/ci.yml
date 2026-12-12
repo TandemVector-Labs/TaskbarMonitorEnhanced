@@ -127,6 +127,12 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R352-PinnedWindowsUiTools-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'R352 canonical Windows UI tools security regression failed.' }
 
+      - name: R357 owned-folder and ancestor junction regression (19 no-launch cases)
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R357-OpenOwnedFolder-Native.ps1 -Executable ./build/_out/App/TaskbarMonitorEnhanced.exe
+          if ($LASTEXITCODE -ne 0) { throw 'R357 owned-directory and ancestor junction regression failed.' }
+
       - name: Generate SPDX 2.3 SBOM
         shell: pwsh
         run: ./build/Generate-Sbom.ps1

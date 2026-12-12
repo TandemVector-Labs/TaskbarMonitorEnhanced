@@ -124,9 +124,59 @@ namespace TaskbarMonitorEnhanced
             return Path.GetFullPath(approved);
         }
 
+        internal static string ResolveOwnedDirectory(string trustedRoot, string candidate)
+        {
+            if(String.IsNullOrWhiteSpace(trustedRoot) || String.IsNullOrWhiteSpace(candidate))
+                throw new ArgumentException("Folder path is required.");
+            if(!Path.IsPathRooted(trustedRoot) || !Path.IsPathRooted(candidate))
+                throw new ArgumentException("An absolute local folder path is required.");
+            if(trustedRoot.StartsWith(@"\\",StringComparison.Ordinal) ||
+               candidate.StartsWith(@"\\",StringComparison.Ordinal))
+                throw new ArgumentException("UNC and device paths are not application folders.");
+            string root=Path.GetFullPath(trustedRoot).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+            string folder=Path.GetFullPath(candidate).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+            string logs=Path.Combine(root,"Logs");
+            if(!String.Equals(folder,root,StringComparison.OrdinalIgnoreCase) &&
+               !String.Equals(folder,logs,StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("Only the application data or Logs folder can be opened.");
+            if(!Directory.Exists(folder))
+                throw new DirectoryNotFoundException("Requested application folder does not exist.");
+            // A junction/symlink can point outside the canonical string boundary.
+            // Reject reparse points on both the owned root and selected folder.
+            // This is a point-in-time check; concurrent directory replacement
+            // needs separate native-handle-based acceptance before release.
+            RejectReparseAncestors(root);
+            RejectReparseAncestors(folder);
+
+            // Return an owned folder path, never an executable or a command line.
+            return folder;
+        }
+
+        // Adapted from the existing QA installer CheckRootAncestorsNoReparse
+        // guard: a clean Root/Logs can still be reached THROUGH a parent link.
+        // This is an in-time check and is not a handle-bound TOCTOU defence.
+        internal static void RejectReparseAncestors(string absoluteFolder)
+        {
+            string cursor=Path.GetFullPath(absoluteFolder);
+            while(!String.IsNullOrEmpty(cursor))
+            {
+                if((File.GetAttributes(cursor) & FileAttributes.ReparsePoint)!=0)
+                    throw new UnauthorizedAccessException("A folder ancestor is a reparse point.");
+                string parent=Path.GetDirectoryName(cursor);
+                if(String.IsNullOrEmpty(parent) ||
+                   String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase))
+                    break;
+                cursor=parent;
+            }
+        }
+
         internal static void OpenFolder(string requested)
         {
             string target=ResolveProductFolder(requested);
+            // R357: reuse the existing tested ownership, existence and
+            // every-ancestor reparse guard immediately before shell launch.
+            // This remains a point-in-time check, not an atomic handle lease.
+            target=ResolveOwnedDirectory(AppPaths.Root,target);
             // The Windows "explore" shell verb accepts a directory path
             // directly. No PATH lookup or executable command-line arguments.
             IntPtr result=OpenFolderNative(IntPtr.Zero,"explore",target,null,null,1);
