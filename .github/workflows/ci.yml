@@ -121,6 +121,12 @@ jobs:
           & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R351-TrustedSchtasks-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'R351 pinned Windows Task Scheduler command security regression failed.' }
 
+      - name: R352 pin Explorer and Task Manager to canonical Windows tools
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R352-PinnedWindowsUiTools-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R352 canonical Windows UI tools security regression failed.' }
+
       - name: Generate SPDX 2.3 SBOM
         shell: pwsh
         run: ./build/Generate-Sbom.ps1
