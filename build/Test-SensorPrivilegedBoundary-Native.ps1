@@ -320,14 +320,14 @@ try{
 # R308/R344 protected rollback custody: live Helper AST functions are executed
 # only in a fresh admin-owned disposable GitHub-hosted Windows Temp fixture.
 # NEVER modify owner ProgramFiles, active products, tasks, drivers or profiles.
-if($raw.Contains("Join-Path $PayloadDir '_sensor_rollback'") -or
-   $compact.Contains("Join-Path $PayloadDir '_sensor_rollback'") -or
+if($raw.Contains('Join-Path $PayloadDir ''_sensor_rollback''') -or
+   $compact.Contains('Join-Path $PayloadDir ''_sensor_rollback''') -or
    $raw.Contains('Remove-Item -LiteralPath $LiveJson,$GpuJson,$StorageJson,$SupervisorState') -or
    $compact.Contains('Remove-Item -LiteralPath $LiveJson,$GpuJson,$StorageJson,$SupervisorState')){
  throw 'TBME_ELEVATED_USER_TEMP_OR_PROFILE_DELETE_REINTRODUCED'
 }
 foreach($required in @(
-    "Join-Path ([IO.Path]::GetDirectoryName($BrokerRoot)) '.tbme-sensor-rollback'",
+    'Join-Path ([IO.Path]::GetDirectoryName($BrokerRoot)) ''.tbme-sensor-rollback''',
     'SENSOR_ROLLBACK_EXISTING_PROTECTED_JOURNAL_REFUSED',
     'SENSOR_JOURNAL_UNTRUSTED_WRITE_ACE',
     'SENSOR_ROLLBACK_PROTECTED_SNAPSHOT_CHANGED',
