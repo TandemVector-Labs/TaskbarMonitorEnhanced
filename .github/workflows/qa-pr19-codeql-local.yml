@@ -107,5 +107,40 @@ jobs:
           $commands=@($findings | Where-Object ruleId -eq 'cs/command-line-injection').Count
           $paths=@($findings | Where-Object ruleId -eq 'cs/path-injection').Count
           "QA_CODEQL_SCOPED_ANALYSIS_FINISHED variant=${{ matrix.variant }} exact_source=$expected total=$($findings.Count) command=$commands path=$paths setup_sources=$setup main_sources=$main broker_sources=$broker compiler_errors=$compilerErrors"
+          # Only bounded, metadata-only source/sink flow locations are exposed.
+          # No SARIF upload, raw source, file contents, user paths or argument data.
+          $survivors=@($findings | Where-Object { $_.ruleId -eq 'cs/command-line-injection' })
+          if($survivors.Count -gt 12){throw 'QA_CODEQL_COMMAND_TRACE_TOO_MANY_FOR_BOUNDED_REPORT'}
+          function RepoCodeLocation($physical){
+            if($null -eq $physical){return 'UNKNOWN'}
+            $uri=[string]$physical.artifactLocation.uri
+            $uri=$uri.Replace('\\','/')
+            $known=@('TaskbarMonitorEnhanced_Setup.cs','TaskbarMonitorEnhanced.cs',
+                     'TaskbarMonitorSensorBroker.cs','TaskbarMonitorSensorSupervisor.cs')
+            $name=[string]($known | Where-Object { $uri.EndsWith($_,[StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)
+            if([string]::IsNullOrWhiteSpace($name)){$name='OTHER_SOURCE'}
+            $line=[int]$physical.region.startLine
+            if($line -le 0 -or $line -gt 200000){$line=0}
+            return ($name+':'+$line)
+          }
+          foreach($item in $survivors){
+            $primary='UNKNOWN'
+            if(@($item.locations).Count){
+              $primary=RepoCodeLocation $item.locations[0].physicalLocation
+            }
+            $first='UNKNOWN';$last='UNKNOWN';$hops=0
+            if(@($item.codeFlows).Count -gt 0 -and
+               @($item.codeFlows[0].threadFlows).Count -gt 0){
+              $flow=@($item.codeFlows[0].threadFlows[0].locations)
+              $hops=$flow.Count
+              if($hops){
+                $first=RepoCodeLocation $flow[0].location.physicalLocation
+                $last=RepoCodeLocation $flow[$hops-1].location.physicalLocation
+              }
+            }
+            'QA_CODEQL_COMMAND_FLOW_METADATA variant='+
+              '${{ matrix.variant }} primary='+$primary+' source='+$first+
+              ' sink='+$last+' hops='+$hops
+          }
           # Do not publish raw SARIF, local exploit locations or source snippets.
           'QA_CODEQL_EXECUTION_PASS_NOT_SECURITY_ACCEPTANCE'
