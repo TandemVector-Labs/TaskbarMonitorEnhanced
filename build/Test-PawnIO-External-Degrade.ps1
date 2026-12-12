@@ -74,9 +74,25 @@ try {
     New-Item -ItemType Directory -Path (Join-Path $App 'SensorBackend\LibreHardwareMonitor-0.9.6') -Force -ErrorAction Stop|Out-Null
     [IO.File]::WriteAllBytes((Join-Path $Payload 'TaskbarMonitorSensorBroker.exe'),[byte[]](1,2,3))
     [IO.File]::WriteAllBytes((Join-Path $Payload 'TaskbarMonitorSensorSupervisor.exe'),[byte[]](1,2,3))
+    # Exact fixture-local hashes (NEVER change the running Setup PE trust root).
+    # The current Helper must still pin and verify all three sources before
+    # the no-PawnIO DEGRADED path; a missing hash is a legitimate hard failure.
+    $TestBrokerSHA=(Get-FileHash -LiteralPath (Join-Path $Payload 'TaskbarMonitorSensorBroker.exe') -Algorithm SHA256).Hash
+    $TestSupervisorSHA=(Get-FileHash -LiteralPath (Join-Path $Payload 'TaskbarMonitorSensorSupervisor.exe') -Algorithm SHA256).Hash
+    [IO.File]::WriteAllBytes((Join-Path $Payload 'LibreHardwareMonitor.zip'),[byte[]](1,2,3))
+    $TestBackendSHA=(Get-FileHash -LiteralPath (Join-Path $Payload 'LibreHardwareMonitor.zip') -Algorithm SHA256).Hash
     [IO.File]::WriteAllBytes((Join-Path $App 'SensorBackend\LibreHardwareMonitor-0.9.6\LibreHardwareMonitorLib.dll'),[byte[]](1,2,3))
     [IO.File]::WriteAllText($Mock,$mocked,[Text.UTF8Encoding]::new($false))
-    $exec=@(& pwsh -NoProfile -File $Mock -Mode Install -PayloadDir $Payload -AppRoot $App -UserId 'R85_TEST_FIXTURE_NO_DRIVER')
+    # A deliberately invalid hash must fail closed before even the synthetic
+    # fixture log is created, proving the production gate was not mocked away.
+    $wrongHash='0'*64
+    $rejected=@(& pwsh -NoProfile -File $Mock -Mode Install -PayloadDir $Payload -AppRoot $App -UserId 'R85_TEST_FIXTURE_NO_DRIVER' -ExpectedBrokerSHA256 $wrongHash -ExpectedSupervisorSHA256 $TestSupervisorSHA -ExpectedBackendZipSHA256 $TestBackendSHA 2>&1 | Out-String)
+    if($LASTEXITCODE -eq 0 -or
+       $rejected -notmatch 'SENSOR_RESOURCE_SHA256_MISMATCH' -or
+       (Test-Path -LiteralPath $Log) -or (Test-Path -LiteralPath $Result)){
+       throw 'R85 SYNTHETIC HASH MISMATCH WAS NOT REJECTED PREWRITE'
+    }
+    $exec=@(& pwsh -NoProfile -File $Mock -Mode Install -PayloadDir $Payload -AppRoot $App -UserId 'R85_TEST_FIXTURE_NO_DRIVER' -ExpectedBrokerSHA256 $TestBrokerSHA -ExpectedSupervisorSHA256 $TestSupervisorSHA -ExpectedBackendZipSHA256 $TestBackendSHA)
     if($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $Result)){throw 'R85 MOCK HOST SENSOR HELPER FAILED'}
     $receipt=Get-Content -LiteralPath $Result -Raw|ConvertFrom-Json
     if($receipt.Status -cne 'DEGRADED' -or
@@ -94,6 +110,7 @@ try {
     $files=@(Get-ChildItem -LiteralPath $Base -Recurse -File)
     $allowed=@(
       'payload\TaskbarMonitorSensorBroker.exe','payload\TaskbarMonitorSensorSupervisor.exe',
+      'payload\LibreHardwareMonitor.zip',
       'local_app\SensorBackend\LibreHardwareMonitor-0.9.6\LibreHardwareMonitorLib.dll',
       'local_app\Logs\sensor_install_result.json','local_app\Logs\sensor_install.log',
       'helper_mocked_pawnio_discovery.ps1')
