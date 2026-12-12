@@ -315,3 +315,108 @@ try{
  }
 }finally{[IO.Directory]::Delete($bench,$true)}
 'TBME_PINNED_RESOURCE_RUNTIME_CONTRACT_PASS Cases=3 NO_UAC_OR_OWNER_MUTATION'
+
+
+# R308/R344 protected rollback custody: live Helper AST functions are executed
+# only in a fresh admin-owned disposable GitHub-hosted Windows Temp fixture.
+# NEVER modify owner ProgramFiles, active products, tasks, drivers or profiles.
+if($raw.Contains("Join-Path $PayloadDir '_sensor_rollback'") -or
+   $compact.Contains("Join-Path $PayloadDir '_sensor_rollback'") -or
+   $raw.Contains('Remove-Item -LiteralPath $LiveJson,$GpuJson,$StorageJson,$SupervisorState') -or
+   $compact.Contains('Remove-Item -LiteralPath $LiveJson,$GpuJson,$StorageJson,$SupervisorState')){
+ throw 'TBME_ELEVATED_USER_TEMP_OR_PROFILE_DELETE_REINTRODUCED'
+}
+foreach($required in @(
+    "Join-Path ([IO.Path]::GetDirectoryName($BrokerRoot)) '.tbme-sensor-rollback'",
+    'SENSOR_ROLLBACK_EXISTING_PROTECTED_JOURNAL_REFUSED',
+    'SENSOR_JOURNAL_UNTRUSTED_WRITE_ACE',
+    'SENSOR_ROLLBACK_PROTECTED_SNAPSHOT_CHANGED',
+    'Assert-ProtectedSensorRollback',
+    'SENSOR_ROLLBACK_RESTORED_TREE_SHA_MISMATCH',
+    '$stateTs -ge $script:SensorStartedUtc',
+    '$ts -ge $script:SensorStartedUtc'
+)){
+ if(-not $raw.Contains($required) -or -not $compact.Contains($required)){
+  throw ('TBME_PROTECTED_ROLLBACK_SOURCE_OR_PE_MISSING_'+$required)
+ }
+}
+$helperTokens=$null;$helperErrors=$null
+$helperAst=[Management.Automation.Language.Parser]::ParseFile(
+ $helper,[ref]$helperTokens,[ref]$helperErrors)
+if(@($helperErrors).Count){throw 'TBME_PROTECTED_JOURNAL_PARSER_FAILURE'}
+foreach($name in @('Assert-SensorBoundaryNoReparse','Assert-SensorJournalTrustedAcl',
+                   'Get-ProtectedSensorTreeInventory')){
+ $nodes=@($helperAst.FindAll({param($n)
+   $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+   [string]::Equals($n.Name,$name,[StringComparison]::Ordinal)},$true))
+ if($nodes.Count -ne 1){throw ('TBME_PROTECTED_JOURNAL_FUNCTION_NOT_UNIQUE_'+$name)}
+ . ([ScriptBlock]::Create([string]$nodes[0].Extent.Text))
+}
+$testParent=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+$fixture=Join-Path $testParent ('tbme_r308_acl_'+$env:GITHUB_RUN_ID+'_'+$env:GITHUB_RUN_ATTEMPT)
+if([IO.Directory]::Exists($fixture) -or
+   -not [string]::Equals([IO.Path]::GetDirectoryName($fixture),$testParent,
+                         [StringComparison]::OrdinalIgnoreCase)){
+ throw 'TBME_PROTECTED_JOURNAL_TEST_OWNERSHIP_INVALID'
+}
+$admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+$system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+$users=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
+$acl=[Security.AccessControl.DirectorySecurity]::new()
+$acl.SetOwner($admins)
+$acl.SetAccessRuleProtection($true,$false)
+foreach($principal in @($admins,$system)){
+ [void]$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+  $principal,[Security.AccessControl.FileSystemRights]::FullControl,
+  [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
+  [Security.AccessControl.PropagationFlags]::None,
+  [Security.AccessControl.AccessControlType]::Allow))
+}
+$created=$false
+try{
+ [void][IO.Directory]::CreateDirectory($fixture,$acl);$created=$true
+ $journal=Join-Path $fixture 'protected'
+ [void][IO.Directory]::CreateDirectory($journal,$acl)
+ Assert-SensorJournalTrustedAcl $journal $true
+ $baseInventory=Get-ProtectedSensorTreeInventory $journal $true
+ if($baseInventory -cne 'EMPTY_PROTECTED_SNAPSHOT'){
+  throw 'TBME_PROTECTED_JOURNAL_EMPTY_ROOT_NOT_IDENTIFIED'
+ }
+ $leaf=Join-Path $journal 'known-fixture.dat'
+ [IO.File]::WriteAllText($leaf,'R308_TEST_NO_OWNER_MUTATION')
+ $saved=Get-ProtectedSensorTreeInventory $journal $true
+ [IO.File]::WriteAllText($leaf,'R308_TEST_MUTATED_BYTES')
+ $changed=Get-ProtectedSensorTreeInventory $journal $true
+ if($saved -ceq $changed -or -not $saved.Contains('known-fixture.dat')){
+  throw 'TBME_ROLLBACK_PROTECTED_HASH_TAMPER_NOT_DETECTED'
+ }
+ # ReadAndExecute on an ACL is NOT a Write ACE (prior R344 bug).
+ $aclBefore=[IO.Directory]::GetAccessControl($journal)
+ [void]$aclBefore.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+  $users,[Security.AccessControl.FileSystemRights]::ReadAndExecute,
+  [Security.AccessControl.InheritanceFlags]::None,
+  [Security.AccessControl.PropagationFlags]::None,
+  [Security.AccessControl.AccessControlType]::Allow))
+ [IO.Directory]::SetAccessControl($journal,$aclBefore)
+ Assert-SensorJournalTrustedAcl $journal $true
+ $aclBefore.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+  $users,[Security.AccessControl.FileSystemRights]::Write,
+  [Security.AccessControl.InheritanceFlags]::None,
+  [Security.AccessControl.PropagationFlags]::None,
+  [Security.AccessControl.AccessControlType]::Allow))
+ [IO.Directory]::SetAccessControl($journal,$aclBefore)
+ $denied=$false
+ try{Assert-SensorJournalTrustedAcl $journal $true}
+ catch{
+  if($_.Exception.Message -eq 'SENSOR_JOURNAL_UNTRUSTED_WRITE_ACE'){$denied=$true}
+  else{throw}
+ }
+ if(-not $denied){throw 'TBME_UNTRUSTED_WRITER_ACE_ACCEPTED'}
+ 'TBME_PROTECTED_ROLLBACK_ACL_SHA_AND_UNTRUSTED_WRITER_NEGATIVES_PASS Cases=4'
+}finally{
+ if($created){
+  # Cleanup only this unique, direct-child, test-owned fixture; no other root.
+  [IO.Directory]::Delete($fixture,$true)
+  if([IO.Directory]::Exists($fixture)){throw 'TBME_ROLLBACK_FIXTURE_CLEANUP_FAILED'}
+ }
+}
