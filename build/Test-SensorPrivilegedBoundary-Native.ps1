@@ -74,7 +74,7 @@ if([IO.File]::Exists($fixture) -or [IO.Directory]::Exists($fixture)){
 }
 $badTemp=Join-Path $fixture 'outside-profile'
 $cases=@(
- @{Name='SYSTEM_SID';User='S-1-5-18';Root=$app;Payload=$badTemp;Expected='SENSOR_BOUNDARY_USER_PROFILE_NOT_INTERACTIVE'},
+ @{Name='SYSTEM_SID';User='S-1-5-18';Root=$app;Payload=$badTemp;Expected='SENSOR_BOUNDARY_USER_ID_UNRESOLVABLE'},
  @{Name='WRONG_ELEVATED_IDENTITY';User=$otherSid;Root=$app;Payload=$badTemp;Expected='SENSOR_BOUNDARY_ELEVATED_TOKEN_ACCOUNT_MISMATCH'},
  @{Name='FOREIGN_APPROOT';User=$sid;Root=$fixture;Payload=$badTemp;Expected='SENSOR_BOUNDARY_APP_ROOT_OUTSIDE_USER_PROFILE'},
  @{Name='OUTSIDE_TEMP';User=$sid;Root=$app;Payload=$badTemp;Expected='SENSOR_BOUNDARY_PAYLOAD_OUTSIDE_USER_TEMP'}
@@ -82,8 +82,14 @@ $cases=@(
 $count=0
 foreach($case in $cases){
  # All inputs deliberately fail preflight. Never run UAC or privileged payload.
- $output=(& $ps -NoProfile -NonInteractive -File $helper -Mode Install -PayloadDir ([string]$case.Payload) -AppRoot ([string]$case.Root) -UserId ([string]$case.User) 2>&1 | Out-String)
- if($LASTEXITCODE -eq 0 -or
+ $priorPreference=$ErrorActionPreference
+ try {
+  # WinPS 5.1 promotes expected child stderr to NativeCommandError under Stop.
+  $ErrorActionPreference='Continue'
+  $output=(& $ps -NoProfile -NonInteractive -File $helper -Mode Install -PayloadDir ([string]$case.Payload) -AppRoot ([string]$case.Root) -UserId ([string]$case.User) 2>&1 | Out-String)
+  $childExit=$LASTEXITCODE
+ }finally{$ErrorActionPreference=$priorPreference}
+ if($childExit -eq 0 -or
     $output.IndexOf([string]$case.Expected,[StringComparison]::Ordinal) -lt 0){
   throw ('TBME_PREWRITE_NEGATIVE_FAILED_'+$case.Name+' '+$output)
  }
