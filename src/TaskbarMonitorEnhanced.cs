@@ -135,21 +135,34 @@ namespace TaskbarMonitorEnhanced
             return false;
         }
 
+        // The task recovery process must never fall back to ambient PATH.
+        // Test the launch spec without spawning anything on a hosted runner.
+        private static ProcessStartInfo BuildTrustedTaskRunStartInfo(Func<string,bool> fileExists)
+        {
+            if(fileExists==null)throw new ArgumentNullException("fileExists");
+            string system=Environment.GetFolderPath(Environment.SpecialFolder.System);
+            if(String.IsNullOrWhiteSpace(system)||!Path.IsPathRooted(system))
+                throw new InvalidOperationException("Trusted Windows System directory unavailable.");
+            string exe=Path.Combine(system,"schtasks.exe");
+            if(!fileExists(exe))
+                throw new FileNotFoundException("Trusted Task Scheduler executable unavailable.",exe);
+            return new ProcessStartInfo
+            {
+                FileName=exe,
+                Arguments="/Run /TN \""+TaskName+"\"",
+                UseShellExecute=false,
+                CreateNoWindow=true,
+                RedirectStandardOutput=true,
+                RedirectStandardError=true
+            };
+        }
+
         public static int TryRunExistingTask(out string detail)
         {
             detail="";
             try
             {
-                string system=Environment.GetFolderPath(Environment.SpecialFolder.System);
-                string exe=Path.Combine(system,"schtasks.exe");
-                if(!File.Exists(exe))exe="schtasks.exe";
-                ProcessStartInfo psi=new ProcessStartInfo();
-                psi.FileName=exe;
-                psi.Arguments="/Run /TN \""+TaskName+"\"";
-                psi.UseShellExecute=false;
-                psi.CreateNoWindow=true;
-                psi.RedirectStandardOutput=true;
-                psi.RedirectStandardError=true;
+                ProcessStartInfo psi=BuildTrustedTaskRunStartInfo(File.Exists);
                 Process x=Process.Start(psi);
                 if(x==null){detail="START_RETURNED_NULL";return -2;}
                 if(!x.WaitForExit(8000))

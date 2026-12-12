@@ -70,6 +70,12 @@ jobs:
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
 
+      - name: Trusted Windows Task Scheduler launch spec (PATH poison negative)
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-ScheduledTaskKnownFolder-Native.ps1 -Executable ./build/_out/App/TaskbarMonitorEnhanced.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Trusted Task Scheduler launch specification regression failed.' }
+
       - name: Signed-staging separation regression (keep unsigned deterministic build pristine)
         shell: pwsh
         run: |
