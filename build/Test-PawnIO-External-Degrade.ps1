@@ -92,7 +92,27 @@ function Invoke-R85FixturePipe([string]$BrokerHash,[bool]$ExpectFrame){
         $child=[Diagnostics.Process]::Start($psi)
         if($null -eq $child){throw 'R85_CHILD_PROCESS_NOT_STARTED'}
         $connection=$server.WaitForConnectionAsync()
-        if(-not $connection.Wait(12000)){throw 'R85_IPC_TIMEOUT_NO_CONNECTION'}
+        if(-not $ExpectFrame){
+            # Invalid immutable PE-resource SHA must be rejected BEFORE the
+            # actual Helper opens its status IPC; absence of a handshake is
+            # the security success condition, not a missing test response.
+            if(-not $child.WaitForExit(12000)){
+                throw 'R85_TAMPERED_RESOURCE_CHILD_EXIT_TIMEOUT'
+            }
+            if($child.ExitCode -eq 0 -or $server.IsConnected){
+                throw 'R85_TAMPERED_RESOURCE_REACHED_IPC_OR_EXITED_SUCCESSFULLY'
+            }
+            return [pscustomobject]@{
+                ExitCode=[int]$child.ExitCode
+                Stderr=[string]$child.StandardError.ReadToEnd()
+                Frame=''
+                Nonce=$nonce
+            }
+        }
+        if(-not $connection.Wait(12000)){
+            $childError=if($child.HasExited){[string]$child.StandardError.ReadToEnd()}else{'CHILD_STILL_RUNNING'}
+            throw ('R85_IPC_TIMEOUT_OR_EARLY_EXIT '+$childError)
+        }
         $reader=[IO.StreamReader]::new($server,[Text.Encoding]::UTF8,$false,1024,$true)
         $helloTask=$reader.ReadLineAsync()
         if(-not $helloTask.Wait(6000) -or
