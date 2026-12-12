@@ -163,4 +163,3 @@ try{
  }
 }finally{[IO.Directory]::Delete($fakePayload,$true)}
 'TBME_PAWNIO_INJECTION_PREWRITE_BLOCK_PASS Cases=1 NO_UAC_OR_OWNER_MUTATION'
-
