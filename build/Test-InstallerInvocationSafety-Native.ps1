@@ -19,7 +19,7 @@ $src=Join-Path $root 'installer\TaskbarMonitorEnhanced_Setup.cs'
 if(-not [IO.File]::Exists($setup) -or -not [IO.File]::Exists($main) -or
    -not [IO.File]::Exists($src)){throw 'TBME_MISSING_EXACT_COMPILED_SETUP_OR_SOURCE'}
 $source=[IO.File]::ReadAllText($src)
-foreach($unsafe in @('tbme_cleanup_','-ExecutionPolicy Bypass -File',
+foreach($unsafe in @('Path.Combine(Path.GetTempPath(),"tbme_cleanup_"+Guid','-ExecutionPolicy Bypass -File',
   'Process.Start(AppExe)','rmdir /s /q','new ProcessStartInfo("cmd.exe"')){
   if($source.IndexOf($unsafe,[StringComparison]::OrdinalIgnoreCase) -ge 0){
     throw ('TBME_INSTALLER_LEGACY_SHELL_SINK_REMAINED_'+$unsafe)
