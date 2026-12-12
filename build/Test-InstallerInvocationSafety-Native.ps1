@@ -116,6 +116,34 @@ if([IO.Directory]::Exists($fixture) -or [IO.File]::Exists($fixture)){
 }
 [void][IO.Directory]::CreateDirectory($fixture)
 try{
+ # Two real NTFS junction negatives, isolated under the GitHub-hosted runner Temp.
+ # The canonical user root and canonical sensor Temp must reject reparse points
+ # before returning a destination. Never launch Setup, PowerShell/UAC, or Main.
+ $fakeProfile=Join-Path $fixture 'synthetic-owner'
+ $fakeAppData=Join-Path $fakeProfile 'AppData'
+ $fakeLocal=Join-Path $fakeAppData 'Local'
+ $fakeTarget=Join-Path $fixture 'junction-target'
+ [void][IO.Directory]::CreateDirectory($fakeAppData)
+ [void][IO.Directory]::CreateDirectory($fakeTarget)
+ $tempMethod=Method 'CanonicalSensorTempFromKnownFolders' ([Type[]]@([string],[string]))
+ $null=New-Item -ItemType Junction -Path $fakeLocal -Target $fakeTarget -ErrorAction Stop
+ try{
+  Reject 'LOCALAPPDATA_JUNCTION' $rootMethod ([object[]]@([string]$fakeLocal,[string]$fakeProfile)) 'reparse point'
+ }finally{
+  [IO.Directory]::Delete($fakeLocal)
+ }
+ [void][IO.Directory]::CreateDirectory($fakeLocal)
+ $fakeTemp=Join-Path $fakeLocal 'Temp'
+ $null=New-Item -ItemType Junction -Path $fakeTemp -Target $fakeTarget -ErrorAction Stop
+ try{
+  Reject 'SENSOR_TEMP_JUNCTION' $tempMethod ([object[]]@([string]$fakeLocal,[string]$fakeProfile)) 'reparse point'
+ }finally{
+  [IO.Directory]::Delete($fakeTemp)
+ }
+ if(-not [IO.Directory]::Exists($fakeTarget)){
+  throw 'TBME_JUNCTION_TARGET_MODIFIED_BY_NEGATIVE_TEST'
+ }
+ $checks+=2
  $copy=Join-Path $fixture 'TaskbarMonitorEnhanced.exe'
  [IO.File]::Copy($main,$copy,$false)
  $expected=[string]$hash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorEnhanced.exe'))
@@ -140,5 +168,5 @@ try{
   $checks++
  }finally{$lease.Dispose()}
 }finally{[IO.Directory]::Delete($fixture,$true)}
-if($checks -ne 15){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
-'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=15 NO_EXECUTION_OR_OWNER_MUTATION'
+if($checks -ne 17){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
+'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=17 NO_EXECUTION_OR_OWNER_MUTATION'
