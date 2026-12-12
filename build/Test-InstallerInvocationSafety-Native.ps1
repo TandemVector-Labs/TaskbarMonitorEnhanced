@@ -1,0 +1,132 @@
+[CmdletBinding()]
+param()
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+if($PSVersionTable.PSEdition -cne 'Desktop' -or
+   $env:GITHUB_ACTIONS -cne 'true' -or
+   $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+   $env:RUNNER_OS -cne 'Windows' -or
+   [string]::IsNullOrWhiteSpace($env:GITHUB_SHA) -or
+   [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ID) -or
+   [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_ATTEMPT) -or
+   [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+    throw 'TBME_INSTALLER_INVOCATIONS_DISPOSABLE_HOSTED_WINDOWS_ONLY'
+}
+$root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$setup=Join-Path $root 'build\_out\Setup\TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+$main=Join-Path $root 'build\_out\App\TaskbarMonitorEnhanced.exe'
+$src=Join-Path $root 'installer\TaskbarMonitorEnhanced_Setup.cs'
+if(-not [IO.File]::Exists($setup) -or -not [IO.File]::Exists($main) -or
+   -not [IO.File]::Exists($src)){throw 'TBME_MISSING_EXACT_COMPILED_SETUP_OR_SOURCE'}
+$source=[IO.File]::ReadAllText($src)
+foreach($unsafe in @('tbme_cleanup_','-ExecutionPolicy Bypass -File',
+  'Process.Start(AppExe)','rmdir /s /q','new ProcessStartInfo("cmd.exe"')){
+  if($source.IndexOf($unsafe,[StringComparison]::OrdinalIgnoreCase) -ge 0){
+    throw ('TBME_INSTALLER_LEGACY_SHELL_SINK_REMAINED_'+$unsafe)
+  }
+}
+$asm=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($setup))
+$type=$asm.GetType('SetupProgram',$true)
+$flags=[Reflection.BindingFlags]'Static,NonPublic'
+function Method([string]$name,[Type[]]$types){
+  $m=$type.GetMethod($name,$flags,$null,$types,$null)
+  if(-not $m){throw ('TBME_SETUP_METHOD_MISSING_'+$name)}
+  return $m
+}
+function Reject([string]$label,[Reflection.MethodInfo]$method,[object[]]$args,[string]$needle){
+  $rejected=$false
+  try{$null=$method.Invoke($null,$args)}
+  catch{
+    if($_.Exception.GetBaseException().Message -like ('*'+$needle+'*')){$rejected=$true}else{throw}
+  }
+  if(-not $rejected){throw ('TBME_NEGATIVE_ADMISSION_FAILED_'+$label)}
+}
+$elev=Method 'BuildElevatedSensorProcessInfo' ([Type[]]@([string],[string],[string],[string]))
+$cleanup=Method 'BuildDeferredUninstallCleanupProcessInfo' ([Type[]]@([string],[int],[long]))
+$pinned=Method 'OpenPinnedVerifiedMainForLaunch' ([Type[]]@([string],[string],[string]))
+$launch=Method 'BuildPinnedMainProcessInfo' ([Type[]]@([IO.FileStream],[string]))
+$hash=Method 'Sha256Resource' ([Type[]]@([string]))
+$appProperty=$type.GetProperty('AppRoot',$flags)
+if(-not $appProperty){throw 'TBME_CANONICAL_APPROOT_MISSING'}
+$app=[string]$appProperty.GetValue($null,$null)
+if(-not [IO.Path]::IsPathRooted($app)){throw 'TBME_NONCANONICAL_APPROOT'}
+$hostExe=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+if(-not [IO.File]::Exists($hostExe)){throw 'TBME_OS_POWERSHELL_NOT_PRESENT'}
+$payload=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) 'no-execution-sensor-payload'
+$untrustedUser="user' ; Write-Host NOT_EXECUTED & |"
+$psi=[Diagnostics.ProcessStartInfo]$elev.Invoke($null,[object[]]@(
+   [string]'Install',[string]$payload,[string]$app,[string]$untrustedUser))
+if(-not [string]::Equals($psi.FileName,$hostExe,[StringComparison]::OrdinalIgnoreCase) -or
+   $psi.Verb -cne 'runas' -or -not $psi.UseShellExecute -or
+   $psi.Arguments -notmatch '^-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '){
+  throw 'TBME_ELEVATED_PINNED_HOST_OR_ENCODED_COMMAND_REFUSED'
+}
+$base64=$psi.Arguments.Split(' ')[-1]
+$decoded=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($base64))
+$userBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($untrustedUser))
+$payloadBase64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+if(-not $decoded.Contains($userBase64) -or -not $decoded.Contains($payloadBase64) -or
+   $decoded.Contains($untrustedUser) -or
+   $decoded.Contains('-ExpectedBrokerSHA256') -or
+   $decoded.Contains(' -File ') -or $decoded.Contains('ExecutionPolicy Bypass')){
+   throw 'TBME_ELEVATED_CALLER_INPUT_ESCAPED_BASE64_TRANSPORT'
+}
+Reject 'BAD_MODE' $elev ([object[]]@([string]'Install;echo',[string]$payload,[string]$app,[string]'normal')) 'Unexpected elevated sensor mode'
+Reject 'EMPTY_USER' $elev ([object[]]@([string]'Install',[string]$payload,[string]$app,[string]'')) 'argument missing'
+$checks=4
+$process=[Diagnostics.Process]::GetCurrentProcess()
+try{
+ $ownerPi=[Diagnostics.ProcessStartInfo]$cleanup.Invoke($null,[object[]]@(
+    [string]$app,[int]$process.Id,[long]$process.StartTime.ToUniversalTime().Ticks))
+ if($ownerPi.UseShellExecute -or $ownerPi.FileName -cne $hostExe -or
+    $ownerPi.Arguments -notmatch '^-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand '){
+    throw 'TBME_DEFERRED_CLEANUP_SHELL_EXECUTION_OR_UNPINNED_HOST'
+ }
+ $cleanupScript=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String(
+    $ownerPi.Arguments.Split(' ')[-1]))
+ $rootB64=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($app))
+ if(-not $cleanupScript.Contains($rootB64) -or
+    -not $cleanupScript.Contains('TBME_CLEANUP_ANCESTOR_REPARSE') -or
+    -not $cleanupScript.Contains('TBME_CLEANUP_PATH_ESCAPED_OWNER_ROOT') -or
+    -not $cleanupScript.Contains('TBME_CLEANUP_WRONG_EFFECTIVE_TOKEN') -or
+    -not $cleanupScript.Contains('TBMEDeferredDirectoryLeaseSet')){
+    throw 'TBME_DEFERRED_CLEANUP_REQUIRED_GUARDS_MISSING'
+ }
+ Reject 'WRONG_OWNER_ROOT' $cleanup ([object[]]@([string]$payload,[int]$process.Id,
+    [long]$process.StartTime.ToUniversalTime().Ticks)) 'exact owner root'
+ Reject 'INVALID_PARENT_PID' $cleanup ([object[]]@([string]$app,[int]0,
+    [long]$process.StartTime.ToUniversalTime().Ticks)) 'parent identity'
+ $checks+=4
+}finally{$process.Dispose()}
+$fixture=Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) ('tbme-invocation-'+$env:GITHUB_RUN_ID+'-'+$env:GITHUB_RUN_ATTEMPT)
+if([IO.Directory]::Exists($fixture) -or [IO.File]::Exists($fixture)){
+ throw 'TBME_INVOCATION_TEST_PATH_ALREADY_OCCUPIED'
+}
+[void][IO.Directory]::CreateDirectory($fixture)
+try{
+ $copy=Join-Path $fixture 'TaskbarMonitorEnhanced.exe'
+ [IO.File]::Copy($main,$copy,$false)
+ $expected=[string]$hash.Invoke($null,[object[]]@([string]'Payload.TaskbarMonitorEnhanced.exe'))
+ $lease=[IO.FileStream]$pinned.Invoke($null,[object[]]@([string]$copy,[string]$fixture,[string]$expected))
+ try{
+  $direct=[Diagnostics.ProcessStartInfo]$launch.Invoke($null,[object[]]@([IO.FileStream]$lease,[string]$fixture))
+  if(-not [string]::Equals($direct.FileName,$copy,[StringComparison]::OrdinalIgnoreCase) -or
+     $direct.UseShellExecute -or $direct.Arguments -cne '' -or $direct.ErrorDialog){
+    throw 'TBME_MAIN_PINNED_CREATEPROCESS_CONTRACT_FAILED'
+  }
+  $checks++
+  $writeDenied=$false
+  try{
+   $attempt=[IO.File]::Open($copy,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+   $attempt.Dispose()
+  }catch [IO.IOException]{$writeDenied=$true}
+  if(-not $writeDenied){throw 'TBME_PINNED_MAIN_ALLOWED_EXTERNAL_WRITE'}
+  $checks++
+  Reject 'WRONG_MAIN_ROOT' $pinned ([object[]]@([string]$copy,[string](Join-Path $fixture 'other'),[string]$expected)) 'escaped the trusted root'
+  $checks++
+  Reject 'WRONG_MAIN_HASH' $pinned ([object[]]@([string]$copy,[string]$fixture,[string]('F'*64))) 'does not match'
+  $checks++
+ }finally{$lease.Dispose()}
+}finally{[IO.Directory]::Delete($fixture,$true)}
+if($checks -ne 12){throw ('TBME_INVOCATION_CHECK_COUNT_'+$checks)}
+'TBME_INSTALLER_PINNED_INVOCATION_PASS Cases=12 NO_EXECUTION_OR_OWNER_MUTATION'

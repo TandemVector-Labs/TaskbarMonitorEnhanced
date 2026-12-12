@@ -63,6 +63,80 @@ internal static partial class SetupProgram
       "Payload.TaskbarMonitorEnhanced_Setup.cs"
     };
 
+    static string CanonicalAppRootFromKnownFolders(string knownLocal,string knownProfile)
+    {
+        if(String.IsNullOrWhiteSpace(knownLocal) || String.IsNullOrWhiteSpace(knownProfile) ||
+           !Path.IsPathRooted(knownLocal) || !Path.IsPathRooted(knownProfile))
+            throw new InvalidDataException("Canonical user profile or LocalAppData unavailable.");
+        string profile=Path.GetFullPath(knownProfile);
+        string local=Path.GetFullPath(knownLocal);
+        if(profile.StartsWith(@"\\",StringComparison.Ordinal) || local.StartsWith(@"\\",StringComparison.Ordinal) ||
+           String.Equals(profile,Path.GetPathRoot(profile),StringComparison.OrdinalIgnoreCase) ||
+           String.Equals(local,Path.GetPathRoot(local),StringComparison.OrdinalIgnoreCase) ||
+           !Regex.IsMatch(profile,@"^[A-Za-z]:\\") ||
+           !Regex.IsMatch(local,@"^[A-Za-z]:\\"))
+            throw new InvalidDataException("Canonical per-user installation rejects UNC or root-only paths.");
+        profile=profile.TrimEnd(Path.DirectorySeparatorChar);
+        local=local.TrimEnd(Path.DirectorySeparatorChar);
+        string expected=Path.GetFullPath(Path.Combine(profile,"AppData","Local")).TrimEnd(Path.DirectorySeparatorChar);
+        if(!String.Equals(local,expected,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("LocalAppData is not the canonical local folder of this user's profile.");
+        string app=Path.GetFullPath(Path.Combine(local,AppFolder));
+        string prefix=local+Path.DirectorySeparatorChar;
+        if(app.Length>1024 || !app.StartsWith(prefix,StringComparison.OrdinalIgnoreCase) ||
+           !String.Equals(Path.GetFileName(app),AppFolder,StringComparison.Ordinal))
+            throw new InvalidDataException("Application path escaped the per-user LocalAppData root.");
+        CheckRootAncestorsNoReparse(app);
+        return app;
+    }
+    static void CheckRootAncestorsNoReparse(string absolutePath)
+    {
+        string cursor=Path.GetFullPath(absolutePath);
+        while(!String.IsNullOrEmpty(cursor))
+        {
+            try{
+                if((File.GetAttributes(cursor)&FileAttributes.ReparsePoint)!=0)
+                    throw new IOException("Canonical user installation path contains a reparse point.");
+            }catch(FileNotFoundException){}catch(DirectoryNotFoundException){}
+            string parent=Path.GetDirectoryName(cursor);
+            if(String.IsNullOrEmpty(parent) || String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase))
+                break;
+            cursor=parent;
+        }
+    }
+    static string CanonicalSensorTempFromKnownFolders(string knownLocal,string knownProfile)
+    {
+        string app=CanonicalAppRootFromKnownFolders(knownLocal,knownProfile);
+        string local=Path.GetDirectoryName(app);
+        if(String.IsNullOrWhiteSpace(local))
+            throw new InvalidDataException("Canonical user Temp parent is unavailable.");
+        string temp=Path.GetFullPath(Path.Combine(local,"Temp"));
+        if(temp.Length>1024 ||
+           !String.Equals(Path.GetDirectoryName(temp),local,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Canonical sensor Temp directory escaped its profile.");
+        CheckRootAncestorsNoReparse(temp);
+        return temp;
+    }
+
+    static string CreatePrivateSensorPayloadDirectory(string prefix)
+    {
+        if(prefix!="tbme_setup_" && prefix!="tbme_uninstall_")
+            throw new InvalidDataException("Unexpected private sensor payload prefix.");
+        string root=CanonicalSensorTempFromKnownFolders(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        Directory.CreateDirectory(root);
+        CheckRootAncestorsNoReparse(root);
+        string payload=Path.GetFullPath(Path.Combine(root,prefix+Guid.NewGuid().ToString("N")));
+        if(!String.Equals(Path.GetDirectoryName(payload),root,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Private sensor payload escaped canonical Temp.");
+        CheckRootAncestorsNoReparse(payload);
+        if(File.Exists(payload) || Directory.Exists(payload))
+            throw new IOException("Private sensor payload name already exists.");
+        Directory.CreateDirectory(payload);
+        CheckRootAncestorsNoReparse(payload);
+        return payload;
+    }
     static string AppRoot { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppFolder); } }
     static string AppExe { get { return Path.Combine(AppRoot,"TaskbarMonitorEnhanced.exe"); } }
     static string SensorResultPath { get { return Path.Combine(AppRoot,"Logs","sensor_install_result.json"); } }
@@ -104,13 +178,153 @@ internal static partial class SetupProgram
         }catch{}
     }
 
-    static int ElevatedHelper(string helper,string args,int timeoutMs)
+    static string Base64Utf8Argument(string value)
+    {
+        if(String.IsNullOrWhiteSpace(value) || value.Length>4096)
+            throw new InvalidDataException("Sensor helper argument missing or too long.");
+        return Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+    }
+
+    // R335: only compact trusted code OUTSIDE its exact native Add-Type
+    // here-string. Preserve every byte/line inside the C# literal so the
+    // unchanged OS-PowerShell helper retains syntactically valid source.
+    // No caller-controlled text is interpolated into this trusted resource.
+    static string CompactTrustedHelperSource(string source)
+    {
+        if(String.IsNullOrWhiteSpace(source))
+            throw new InvalidDataException("Trusted sensor helper source unavailable.");
+        const string nativeOpen="Add-Type -TypeDefinition @'";
+        int opened=0,closed=0;
+        bool inNative=false;
+        StringBuilder compact=new StringBuilder();
+        foreach(string raw in source.Replace("\r\n","\n").Split('\n'))
+        {
+            string line=raw.Trim();
+            if(inNative)
+            {
+                // PS 5.1 requires the closing delimiter at column zero.
+                compact.Append(raw).Append('\n');
+                if(String.Equals(raw,"'@",StringComparison.Ordinal))
+                {
+                    inNative=false;
+                    closed++;
+                }
+                continue;
+            }
+            if(line.Length==0 || line.StartsWith("#",StringComparison.Ordinal))continue;
+            if(line.EndsWith("@'",StringComparison.Ordinal) ||
+               line.EndsWith("@\"",StringComparison.Ordinal))
+            {
+                if(!String.Equals(line,nativeOpen,StringComparison.Ordinal) || opened!=0)
+                    throw new InvalidDataException("Unexpected trusted sensor helper here-string.");
+                opened++;
+                inNative=true;
+            }
+            if(String.Equals(line,"'@",StringComparison.Ordinal) ||
+               String.Equals(line,"\"@",StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected trusted sensor helper here-string terminator.");
+            if(line[line.Length-1]==(char)0x60)
+                throw new InvalidDataException("Trusted sensor helper cannot compact continuation lines.");
+            compact.Append(line).Append('\n');
+        }
+        if(inNative || opened!=closed || opened>1)
+            throw new InvalidDataException("Trusted native helper literal not balanced.");
+        return compact.ToString();
+    }
+    static string BuildElevatedHelperCommand(string mode,string payload,string appRoot,string user)
+    {
+        if(mode!="Install" && mode!="Uninstall")
+            throw new InvalidDataException("Unexpected elevated sensor mode.");
+        string brokerHash=Sha256Resource("Payload.TaskbarMonitorSensorBroker.exe");
+        string supervisorHash=Sha256Resource("Payload.TaskbarMonitorSensorSupervisor.exe");
+        string backendZipHash=Sha256Resource("Payload.LibreHardwareMonitor.zip");
+        if(brokerHash.Length!=64 || supervisorHash.Length!=64 || backendZipHash.Length!=64)
+            throw new InvalidDataException("Protected sensor resource hash unavailable.");
+        string packed;
+        using(Stream resource=Resource("Payload.TBME_Setup_Elevated_Helper.ps1"))
+        {
+            if(resource==null)throw new InvalidDataException("Trusted embedded sensor helper missing.");
+            using(StreamReader reader=new StreamReader(resource,Encoding.UTF8,true))
+            {
+                string source=CompactTrustedHelperSource(reader.ReadToEnd());
+                byte[] textBytes=Encoding.UTF8.GetBytes(source);
+                if(textBytes.Length<1000 || textBytes.Length>120000)
+                    throw new InvalidDataException("Unexpected sensor helper source size.");
+                using(MemoryStream buffer=new MemoryStream())
+                {
+                    using(GZipStream zipper=new GZipStream(buffer,CompressionMode.Compress,true))
+                        zipper.Write(textBytes,0,textBytes.Length);
+                    packed=Convert.ToBase64String(buffer.ToArray());
+                }
+            }
+        }
+        // Every caller-supplied parameter is separately base64-encoded as data.
+        // In particular, a quoted Windows user/path cannot inject PowerShell syntax.
+        string script=
+          "$ErrorActionPreference='Stop'\n"+
+          "$blob=[Convert]::FromBase64String('"+packed+"')\n"+
+          "$ms=[IO.MemoryStream]::new($blob)\n"+
+          "$gzip=[IO.Compression.GZipStream]::new($ms,[IO.Compression.CompressionMode]::Decompress)\n"+
+          "$reader=[IO.StreamReader]::new($gzip,[Text.Encoding]::UTF8)\n"+
+          "try{$code=$reader.ReadToEnd()}finally{$reader.Dispose();$gzip.Dispose();$ms.Dispose()}\n"+
+          "$payload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(payload)+"'))\n"+
+          "$app=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(appRoot)+"'))\n"+
+          "$user=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+Base64Utf8Argument(user)+"'))\n"+
+          "& ([ScriptBlock]::Create($code)) -Mode '"+mode+"' -PayloadDir $payload -AppRoot $app -UserId $user\n";
+        string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        // Preserve the established UTF-16 EncodedCommand path when it fits.
+        // Windows Process creation caps the entire command line at 32,767 chars.
+        if(encoded.Length<=32000)
+            return "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand "+encoded;
+        // R304: the SAME in-memory, PE-embedded trusted helper can be transported
+        // as a constant PowerShell -Command string for long profile names.
+        // Variable caller input is only UTF-8/Base64 data; mode is whitelisted
+        // and resource digests are SHA-256 hex. No user-controlled quote or
+        // PowerShell tokens can enter this command source. Never use -File.
+        if(script.IndexOf('"')>=0 || script.IndexOf('\0')>=0)
+            throw new InvalidDataException("Unexpected quote or null in trusted helper bootstrap.");
+        string fallback="-NoProfile -NonInteractive -WindowStyle Hidden -Command \"& { "+script+" }\"";
+        // Leave margin for the executable path and OS quoting. A truly huge
+        // value must still fail closed instead of truncating or using Temp.
+        if(fallback.Length>30000)
+            throw new InvalidDataException("Trusted sensor helper command exceeds safe limit.");
+        return fallback;
+    }
+
+    static string TrustedSystemPowerShellPath()
+    {
+        string system=Path.GetFullPath(Environment.SystemDirectory);
+        if(!Path.IsPathRooted(system) || !Directory.Exists(system))
+            throw new InvalidOperationException("Trusted Windows system directory unavailable.");
+        string first=Path.Combine(system,"WindowsPowerShell");
+        string folder=Path.Combine(first,"v1.0");
+        string exe=Path.Combine(folder,"powershell.exe");
+        if(!Directory.Exists(first) || !Directory.Exists(folder) || !File.Exists(exe))
+            throw new InvalidOperationException("Trusted Windows PowerShell executable missing.");
+        foreach(string candidate in new string[]{system,first,folder,exe})
+        {
+            if((File.GetAttributes(candidate)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidOperationException("Trusted PowerShell host is a reparse path.");
+        }
+        return exe;
+    }
+
+    // Kept separate from Process.Start so the exact runas target can be
+    // inspected in disposable Windows without granting UAC or starting it.
+    static ProcessStartInfo BuildElevatedSensorProcessInfo(string mode,string payload,string appRoot,string user)
     {
         ProcessStartInfo psi=new ProcessStartInfo();
-        psi.FileName="powershell.exe";
-        psi.Arguments="-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+helper+"\" "+args;
+        psi.FileName=TrustedSystemPowerShellPath();
+        psi.WorkingDirectory=Path.GetDirectoryName(psi.FileName);
+        psi.Arguments=BuildElevatedHelperCommand(mode,payload,appRoot,user);
         psi.UseShellExecute=true;
         psi.Verb="runas";
+        return psi;
+    }
+
+    static int ElevatedHelper(string mode,string payload,string appRoot,string user,int timeoutMs)
+    {
+        ProcessStartInfo psi=BuildElevatedSensorProcessInfo(mode,payload,appRoot,user);
 
         Process elevated=null;
         Exception launchError=null;
@@ -312,6 +526,77 @@ internal static partial class SetupProgram
         }
     }
 
+    static FileStream OpenPinnedVerifiedMainForLaunch(
+        string candidate,string expectedRoot,string embeddedMainSHA)
+    {
+        if(String.IsNullOrWhiteSpace(candidate) ||
+           String.IsNullOrWhiteSpace(expectedRoot) ||
+           !Path.IsPathRooted(candidate) || !Path.IsPathRooted(expectedRoot) ||
+           !Regex.IsMatch(embeddedMainSHA??"",@"^[0-9A-F]{64}$"))
+            throw new InvalidDataException("Installed Main launch identity is incomplete.");
+        string root=Path.GetFullPath(expectedRoot).TrimEnd(Path.DirectorySeparatorChar);
+        string path=Path.GetFullPath(candidate);
+        string expected=Path.Combine(root,"TaskbarMonitorEnhanced.exe");
+        if(root.StartsWith(@"\\",StringComparison.Ordinal) ||
+           path.StartsWith(@"\\",StringComparison.Ordinal) ||
+           !String.Equals(path,expected,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Installed Main launch path escaped the trusted root.");
+        CheckRootAncestorsNoReparse(path);
+        FileAttributes attrs=File.GetAttributes(path);
+        if((attrs&FileAttributes.ReparsePoint)!=0 || (attrs&FileAttributes.Directory)!=0)
+            throw new InvalidDataException("Installed Main launch executable is linked or not a file.");
+        FileStream pinned=null;
+        try
+        {
+            // Open sharing READ only; forbid unrelated write/delete opens
+            // while the Setup process starts the exact validated Main.
+            pinned=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(pinned.Length<1024 || pinned.Length>134217728)
+                throw new InvalidDataException("Installed Main executable length out of bounds.");
+            using(SHA256 hasher=SHA256.Create())
+            {
+                byte[] hash=hasher.ComputeHash(pinned);
+                StringBuilder result=new StringBuilder();
+                foreach(byte item in hash)result.Append(item.ToString("X2"));
+                if(!String.Equals(result.ToString(),embeddedMainSHA,StringComparison.Ordinal))
+                    throw new InvalidDataException("Installed Main does not match the immutable Setup PE resource.");
+            }
+            pinned.Position=0;
+            return pinned;
+        }
+        catch
+        {
+            if(pinned!=null)pinned.Dispose();
+            throw;
+        }
+    }
+
+    // R326: .NET Framework defaults UseShellExecute=true for Process.Start(path).
+    // Explicitly create the exact SHA-verified Main as a process with no
+    // arguments, no shell association, and no implicit executable search.
+    // Pinned file bytes are guarded by OpenPinnedVerifiedMainForLaunch.
+    // User-writable ancestor directory swap races remain a distinct gate.
+    static ProcessStartInfo BuildPinnedMainProcessInfo(FileStream pinned,string expectedRoot)
+    {
+        if(pinned==null || !pinned.CanRead || String.IsNullOrWhiteSpace(expectedRoot) ||
+           !Path.IsPathRooted(expectedRoot))
+            throw new InvalidDataException("Pinned Main process identity is unavailable.");
+        string root=Path.GetFullPath(expectedRoot).TrimEnd(Path.DirectorySeparatorChar);
+        string path=Path.GetFullPath(pinned.Name);
+        if(root.StartsWith(@"\\",StringComparison.Ordinal) ||
+           path.StartsWith(@"\\",StringComparison.Ordinal) ||
+           !String.Equals(path,Path.Combine(root,"TaskbarMonitorEnhanced.exe"),
+                          StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Pinned Main process path escaped its installation root.");
+        ProcessStartInfo psi=new ProcessStartInfo();
+        psi.FileName=path;
+        // Keep the preceding Setup current-directory behavior; do not pass
+        // a profile-controlled WorkingDirectory to CreateProcess.
+        psi.Arguments=String.Empty;
+        psi.UseShellExecute=false;
+        psi.ErrorDialog=false;
+        return psi;
+    }
     static string Sha256Resource(string resourceName)
     {
         using(Stream s=Resource(resourceName))
@@ -373,8 +658,7 @@ internal static partial class SetupProgram
 
     static string PrepareSensorPayload()
     {
-        string payload=Path.Combine(Path.GetTempPath(),"tbme_setup_"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(payload);
+        string payload=CreatePrivateSensorPayloadDirectory("tbme_setup_");
         Extract("Payload.TaskbarMonitorSensorBroker.exe",Path.Combine(payload,"TaskbarMonitorSensorBroker.exe"));
         Extract("Payload.TaskbarMonitorSensorSupervisor.exe",Path.Combine(payload,"TaskbarMonitorSensorSupervisor.exe"));
         // The official PawnIO binary is separately licensed. Public OSS Setup never embeds it.
@@ -384,7 +668,6 @@ internal static partial class SetupProgram
             if(pawn!=null && pawn.Length>0)
                 Extract("Payload.PawnIO_setup.exe",Path.Combine(payload,"PawnIO_setup.exe"));
         }
-        Extract("Payload.TBME_Setup_Elevated_Helper.ps1",Path.Combine(payload,"TBME_Setup_Elevated_Helper.ps1"));
         return payload;
     }
 
@@ -513,13 +796,10 @@ internal static partial class SetupProgram
             Directory.CreateDirectory(Path.Combine(AppRoot,"Logs"));
             try{File.Delete(SensorResultPath);}catch{}
             payload=PrepareSensorPayload();
-            string helper=Path.Combine(payload,"TBME_Setup_Elevated_Helper.ps1");
             string user=WindowsIdentity.GetCurrent().Name;
             int helperExit;
             try{
-                helperExit=ElevatedHelper(helper,
-                  "-Mode Install -PayloadDir \""+payload+"\" -AppRoot \""+AppRoot+"\" -UserId \""+user+"\"",
-                  110000);
+                helperExit=ElevatedHelper("Install",payload,AppRoot,user,110000);
             }catch(Exception ex){
                 outcome.Status="DEGRADED";
                 outcome.Message="The application installed successfully. The protected sensor supervisor did not report ready before Setup finished. "+ex.Message+" It will continue starting in the background; protected temperature fields may briefly show N/A.";
@@ -623,7 +903,7 @@ internal static partial class SetupProgram
         Shortcut(startLink,AppExe);
         Shortcut(repairLink,uninstaller,"/repair-sensors","Repair or retry Taskbar Monitor Enhanced hardware sensors");
         if(desktop)Shortcut(desktopLink,AppExe);
-        else try{File.Delete(desktopLink);}catch{}
+        // Desktop-disabled fresh install does not remove foreign same-name links.
 
         string recoveryLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk");
         using(RegistryKey run=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")){
@@ -631,7 +911,7 @@ internal static partial class SetupProgram
             else run.DeleteValue("TaskbarMonitorEnhanced",false);
         }
         if(startup)Shortcut(recoveryLink,AppExe,"--startup-recovery","Delayed recovery launcher for Taskbar Monitor Enhanced Start-with-Windows.");
-        else try{File.Delete(recoveryLink);}catch{}
+        // Startup-disabled fresh install does not remove foreign same-name links.
 
         using(RegistryKey key=Registry.CurrentUser.CreateSubKey(UninstallKey)){
             key.SetValue("DisplayName",Product);
@@ -653,7 +933,16 @@ internal static partial class SetupProgram
         {
             try
             {
-                Process.Start(AppExe);
+                // Reuse the proven R321/R326 byte-pinned, direct CreateProcess launch.
+                using(FileStream pinned=OpenPinnedVerifiedMainForLaunch(
+                    AppExe,AppRoot,Sha256Resource("Payload.TaskbarMonitorEnhanced.exe")))
+                {
+                    ProcessStartInfo direct=BuildPinnedMainProcessInfo(pinned,AppRoot);
+                    using(Process launched=Process.Start(direct))
+                    {
+                        if(launched==null)throw new IOException("Pinned Main did not launch.");
+                    }
+                }
                 MainLaunchMode="LAUNCHED_NON_ELEVATED_SETUP";
             }
             catch
@@ -663,6 +952,201 @@ internal static partial class SetupProgram
         }
         WriteInstallState(sensorOutcome);
         return sensorOutcome;
+    }
+
+    static ProcessStartInfo BuildDeferredUninstallCleanupProcessInfo(string root,int parentPid,long parentStartUtcTicks)
+    {
+        string canonical=AppRoot;
+        if(String.IsNullOrWhiteSpace(root) ||
+           !String.Equals(Path.GetFullPath(root),canonical,StringComparison.OrdinalIgnoreCase) ||
+           parentPid<=0 || parentStartUtcTicks<=0)
+            throw new InvalidDataException("Uninstall cleanup requires the exact owner root and parent identity.");
+        string sid=WindowsIdentity.GetCurrent().User.Value;
+        if(!Regex.IsMatch(sid,@"^S-1-5-21-(?:\d+-){3}\d+$"))
+            throw new InvalidDataException("Uninstall cleanup refuses a noninteractive token.");
+        string rootBlob=Base64Utf8Argument(canonical);
+        string script=@"Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+$root=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ROOT_B64__'))
+$expectedSid='__OWNER_SID__'
+$expectedPid=[int]__PROCESS_ID__
+$expectedStart=[long]__START_TICKS__
+if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne $expectedSid){
+    throw 'TBME_CLEANUP_WRONG_EFFECTIVE_TOKEN'
+}
+$profile=[IO.Path]::GetFullPath([Environment]::GetFolderPath('UserProfile')).TrimEnd('\')
+$local=[IO.Path]::GetFullPath([Environment]::GetFolderPath('LocalApplicationData')).TrimEnd('\')
+$expectedLocal=[IO.Path]::GetFullPath([IO.Path]::Combine($profile,'AppData','Local')).TrimEnd('\')
+$expectedRoot=[IO.Path]::GetFullPath([IO.Path]::Combine($local,'TaskbarMonitorEnhanced'))
+if($profile.StartsWith('\\') -or $local.StartsWith('\\') -or
+   -not [string]::Equals($local,$expectedLocal,[StringComparison]::OrdinalIgnoreCase) -or
+   -not [string]::Equals([IO.Path]::GetFullPath($root),$expectedRoot,[StringComparison]::OrdinalIgnoreCase)){
+    throw 'TBME_CLEANUP_ROOT_NOT_CANONICAL'
+}
+try{
+    $parent=[Diagnostics.Process]::GetProcessById($expectedPid)
+    try{
+        if($parent.StartTime.ToUniversalTime().Ticks -eq $expectedStart -and
+           -not $parent.WaitForExit(300000)){
+            throw 'TBME_CLEANUP_PARENT_STILL_RUNNING'
+        }
+    }finally{$parent.Dispose()}
+}catch [ArgumentException]{
+    # Parent already exited before cleanup began.
+}catch [InvalidOperationException]{
+    # Parent exited between process lookup and StartTime/WaitForExit.
+}
+if(-not [IO.Directory]::Exists($expectedRoot)){exit 0}
+
+# Pin exact native directory handles while removing known owned entries.
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public sealed class TBMEDeferredDirectoryLeaseSet : IDisposable {
+ const uint LIST=1,DELETE=65536,SHARE_READ_WRITE=3,OPEN_EXISTING=3;
+ const uint BACKUP=0x02000000,OPEN_REPARSE=0x00200000,DIR=0x10,REPARSE=0x400;
+ [StructLayout(LayoutKind.Sequential)]
+ struct TAG {public uint Attributes;public uint ReparseTag;}
+ [StructLayout(LayoutKind.Sequential)]struct DISP {public byte DeleteFile;}
+ [DllImport(""kernel32.dll"",SetLastError=true)]
+ static extern bool SetFileInformationByHandle(SafeFileHandle h,int cls,ref DISP info,uint size);
+ [DllImport(""kernel32.dll"",CharSet=CharSet.Unicode,EntryPoint=""CreateFileW"",SetLastError=true)]
+ static extern SafeFileHandle Create(string p,uint access,uint sharing,IntPtr sec,uint create,uint flags,IntPtr template);
+ [DllImport(""kernel32.dll"",SetLastError=true)]
+ static extern bool GetFileInformationByHandleEx(SafeFileHandle file,int kind,out TAG info,uint size);
+ [DllImport(""kernel32.dll"",CharSet=CharSet.Unicode,EntryPoint=""GetFinalPathNameByHandleW"",SetLastError=true)]
+ static extern uint Final(SafeFileHandle file,StringBuilder path,uint size,uint flags);
+ readonly Dictionary<string,SafeFileHandle> pins=new Dictionary<string,SafeFileHandle>(StringComparer.OrdinalIgnoreCase);
+ public void Pin(string path){Pin(path,false);}
+ public void Pin(string path,bool canDelete){
+  if(String.IsNullOrWhiteSpace(path))throw new IOException(""R355_PIN_EMPTY_DIRECTORY"");
+  string expected=Path.GetFullPath(path).TrimEnd('\\');
+  if(pins.ContainsKey(expected))return;
+  SafeFileHandle h=Create(expected,LIST|(canDelete?DELETE:0),SHARE_READ_WRITE,IntPtr.Zero,OPEN_EXISTING,BACKUP|OPEN_REPARSE,IntPtr.Zero);
+  if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw new IOException(""R355_PIN_CREATEFILE_WIN32_""+e);}
+  try{
+   TAG t;
+   if(!GetFileInformationByHandleEx(h,9,out t,(uint)Marshal.SizeOf(typeof(TAG))))
+     throw new IOException(""R355_PIN_TAG_WIN32_""+Marshal.GetLastWin32Error());
+   if((t.Attributes&DIR)==0||(t.Attributes&REPARSE)!=0)
+     throw new IOException(""R355_PIN_NON_DIRECTORY_OR_REPARSE"");
+   StringBuilder b=new StringBuilder(4096);
+   uint n=Final(h,b,(uint)b.Capacity,0);
+   if(n==0||n>=b.Capacity)throw new IOException(""R355_PIN_FINAL_PATH_WIN32_""+Marshal.GetLastWin32Error());
+   string actual=b.ToString();
+   if(actual.StartsWith(@""\\?\"",StringComparison.Ordinal))actual=actual.Substring(4);
+   if(!String.Equals(actual.TrimEnd('\\'),expected,StringComparison.OrdinalIgnoreCase))
+     throw new IOException(""R355_PIN_REDIRECTED_DIRECTORY"");
+   pins.Add(expected,h);
+  }catch{h.Dispose();throw;}
+ }
+ public void Release(string path){
+  string p=Path.GetFullPath(path).TrimEnd('\\');
+  SafeFileHandle h;
+  if(!pins.TryGetValue(p,out h))throw new IOException(""R355_PIN_RELEASE_UNKNOWN_DIRECTORY"");
+  pins.Remove(p);h.Dispose();
+ }
+ public void DeletePinned(string path){
+   string p=Path.GetFullPath(path).TrimEnd('\\');
+   SafeFileHandle h;
+   if(!pins.TryGetValue(p,out h))throw new IOException(""R356_PIN_NOT_FOUND"");
+   DISP d=new DISP();d.DeleteFile=1;
+   if(!SetFileInformationByHandle(h,4,ref d,(uint)Marshal.SizeOf(typeof(DISP))))
+     throw new IOException(""R356_PIN_DELETE_WIN32_""+Marshal.GetLastWin32Error());
+   pins.Remove(p);h.Dispose();
+  }
+ public void Dispose(){
+  foreach(SafeFileHandle h in pins.Values)h.Dispose();
+  pins.Clear();
+ }
+}
+'@
+# Reject reparse points before inventory.
+$cursor=$expectedRoot
+while(-not [string]::IsNullOrEmpty($cursor)){
+    if(([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+        throw 'TBME_CLEANUP_ANCESTOR_REPARSE'
+    }
+    $parent=[IO.Path]::GetDirectoryName($cursor)
+    if([string]::IsNullOrEmpty($parent) -or $parent -ceq $cursor){break}
+    $cursor=$parent
+}
+# Inventory exact user-owned entries only.
+$prefix=[IO.Path]::GetFullPath($expectedRoot).TrimEnd('\')+'\'
+$stack=[Collections.Generic.List[string]]::new()
+$dirs=[Collections.Generic.List[string]]::new()
+$files=[Collections.Generic.List[string]]::new()
+$stack.Add($expectedRoot)
+$lease=[TBMEDeferredDirectoryLeaseSet]::new()
+try{
+foreach($pinPath in @($profile,(Join-Path $profile 'AppData'),$local,$expectedRoot)){
+  $lease.Pin($pinPath,($pinPath -ceq $expectedRoot))
+}
+$members=0
+while($stack.Count -gt 0){
+    $dir=$stack[$stack.Count-1]
+    $stack.RemoveAt($stack.Count-1)
+    $attrs=[IO.File]::GetAttributes($dir)
+    if(($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+       ($attrs -band [IO.FileAttributes]::Directory) -eq 0){
+        throw 'TBME_CLEANUP_CHANGED_DIRECTORY'
+    }
+    $lease.Pin($dir,$true)
+    $dirs.Add($dir)
+    foreach($entry in [IO.Directory]::GetFileSystemEntries($dir)){
+        $members++
+        if($members -gt 200000){throw 'TBME_CLEANUP_EXCESSIVE_ENTRY_COUNT'}
+        $full=[IO.Path]::GetFullPath($entry)
+        if(-not $full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){
+            throw 'TBME_CLEANUP_PATH_ESCAPED_OWNER_ROOT'
+        }
+        $attrs=[IO.File]::GetAttributes($full)
+        if(($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+            throw 'TBME_CLEANUP_CHILD_REPARSE'
+        }
+        if(($attrs -band [IO.FileAttributes]::Directory) -ne 0){
+            $stack.Add($full)
+        }else{
+            $files.Add($full)
+        }
+    }
+}
+# Delete known files and then delete pinned empty directories by handle.
+foreach($file in $files){
+    $attrs=[IO.File]::GetAttributes($file)
+    if(($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+       ($attrs -band [IO.FileAttributes]::Directory) -ne 0){
+        throw 'TBME_CLEANUP_CHANGED_FILE'
+    }
+    [IO.File]::Delete($file)
+}
+foreach($dir in ($dirs|Sort-Object Length -Descending)){
+    if(@([IO.Directory]::GetFileSystemEntries($dir)).Count -ne 0){
+        throw 'TBME_CLEANUP_UNEXPECTED_MEMBER'
+    }
+    $lease.DeletePinned($dir)
+}
+}finally{$lease.Dispose()}
+";
+        script=script.Replace("__ROOT_B64__",rootBlob)
+                     .Replace("__OWNER_SID__",sid)
+                     .Replace("__PROCESS_ID__",parentPid.ToString(CultureInfo.InvariantCulture))
+                     .Replace("__START_TICKS__",parentStartUtcTicks.ToString(CultureInfo.InvariantCulture));
+        string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+        if(encoded.Length>22000 || !Regex.IsMatch(encoded,@"^[A-Za-z0-9+/=]+$"))
+            throw new InvalidDataException("Uninstall cleanup command is not a bounded Base64 transport.");
+        ProcessStartInfo psi=new ProcessStartInfo();
+        psi.FileName=TrustedSystemPowerShellPath();
+        psi.Arguments="-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand "+encoded;
+        psi.WorkingDirectory=Environment.SystemDirectory;
+        psi.UseShellExecute=false;
+        psi.CreateNoWindow=true;
+        psi.WindowStyle=ProcessWindowStyle.Hidden;
+        return psi;
     }
 
     static void Uninstall(bool quiet)
@@ -676,40 +1160,37 @@ internal static partial class SetupProgram
 
         StopProcess("TaskbarMonitorEnhanced");
 
-        string payload=Path.Combine(Path.GetTempPath(),"tbme_uninstall_"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(payload);
-        string helper=Path.Combine(payload,"TBME_Setup_Elevated_Helper.ps1");
-        Extract("Payload.TBME_Setup_Elevated_Helper.ps1",helper);
+        string payload=CreatePrivateSensorPayloadDirectory("tbme_uninstall_");
         string user=WindowsIdentity.GetCurrent().Name;
 
-        int helperExit=ElevatedHelper(helper,
-          "-Mode Uninstall -PayloadDir \""+payload+"\" -AppRoot \""+AppRoot+"\" -UserId \""+user+"\"",
-          90000);
+        int helperExit=ElevatedHelper("Uninstall",payload,AppRoot,user,90000);
         if(helperExit!=0)
             throw new InvalidOperationException("Protected sensor removal failed. Exit code: "+helperExit);
 
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Product+".lnk"));}catch{}
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+".lnk"));}catch{}
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+" - Repair Hardware Sensors.lnk"));}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Product+".lnk"),AppExe,"");}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+".lnk"),AppExe,"");}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+" - Repair Hardware Sensors.lnk"),Path.Combine(AppRoot,"Uninstall.exe"),"/repair-sensors");}catch{}
 
         using(RegistryKey run=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
             run.DeleteValue("TaskbarMonitorEnhanced",false);
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk"));}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk"),AppExe,"--startup-recovery");}catch{}
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey,false);
 
-        string cleanup=Path.Combine(Path.GetTempPath(),"tbme_cleanup_"+Guid.NewGuid().ToString("N")+".cmd");
-        File.WriteAllText(cleanup,
-          "@echo off\r\nping 127.0.0.1 -n 4 >nul\r\nrmdir /s /q \""+AppRoot+"\"\r\ndel /q \"%~f0\"\r\n",
-          Encoding.ASCII);
-        ProcessStartInfo psi=new ProcessStartInfo("cmd.exe","/c \""+cleanup+"\"");
-        psi.UseShellExecute=false;psi.CreateNoWindow=true;
-        // R108: background cmd must not inherit AppRoot as its working directory.
-        // Otherwise its rmdir of AppRoot can fail although Uninstall.exe exits zero.
-        psi.WorkingDirectory=Path.GetTempPath();
-        Process.Start(psi);
-
+        // Wait for the user to close the dialog before launching cleanup;
+        // then the cleanup process waits for this parent to exit.
         if(!quiet)
-            MessageBox.Show(Product+" was removed.","Uninstall complete",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            MessageBox.Show(Product+" uninstall steps completed. Local files will be removed after this window closes.","Uninstall complete",MessageBoxButtons.OK,MessageBoxIcon.Information);
+        using(Process self=Process.GetCurrentProcess())
+        {
+            ProcessStartInfo info=BuildDeferredUninstallCleanupProcessInfo(
+                AppRoot,self.Id,self.StartTime.ToUniversalTime().Ticks);
+            using(Process delayed=Process.Start(info))
+            {
+                if(delayed==null)
+                    throw new IOException("Trusted deferred uninstall cleanup did not start.");
+            }
+        }
+
     }
 
     static int Verify(string path)

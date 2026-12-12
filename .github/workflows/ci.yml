@@ -76,6 +76,14 @@ jobs:
           & $winPS -NoProfile -NonInteractive -File ./build/Test-InstallerShortcut-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer COM shortcut or foreign-link safety regression failed' }
 
+      - name: R298 R317 R321 exact compiled installer invocation guards (12 native negatives)
+        shell: pwsh
+        run: |
+          $osPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $osPS -PathType Leaf)) { throw 'Trusted Windows PowerShell 5.1 unavailable' }
+          & $osPS -NoProfile -NonInteractive -File ./build/Test-InstallerInvocationSafety-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned sensor/Main/deferred-cleanup source admission failed' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
