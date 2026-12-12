@@ -7,6 +7,116 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 
+# Existing upstream UAC account/profile prewrite boundary; no mutable Temp scripts.
+function Assert-SensorBoundaryNoReparse([string]$Path){
+    if([string]::IsNullOrWhiteSpace($Path)){throw 'SENSOR_BOUNDARY_EMPTY_PATH'}
+    $cursor=[IO.Path]::GetFullPath($Path)
+    while(-not [string]::IsNullOrEmpty($cursor)){
+        try{
+            if(([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+                throw [IO.IOException]::new('SENSOR_BOUNDARY_REPARSE_REFUSED: '+$cursor)
+            }
+        }catch [IO.FileNotFoundException]{
+            # Absent output may be created later; other I/O errors fail closed.
+        }catch [IO.DirectoryNotFoundException]{
+        }
+        $parent=[IO.Path]::GetDirectoryName($cursor)
+        if([string]::IsNullOrEmpty($parent) -or $parent -ceq $cursor){break}
+        $cursor=$parent
+    }
+}
+function Assert-SensorPrivilegedBoundary(
+    [string]$RequestedMode,[string]$RequestedPayload,[string]$RequestedAppRoot,[string]$RequestedUser
+){
+    if($RequestedMode -cne 'Install' -and $RequestedMode -cne 'Uninstall'){
+        throw 'SENSOR_BOUNDARY_INVALID_MODE'
+    }
+    if([string]::IsNullOrWhiteSpace($RequestedUser)){throw 'SENSOR_BOUNDARY_EMPTY_USER'}
+    $sid=if($RequestedUser -match '^S-1-5-21-(?:\d+-){3}\d+$'){
+        $RequestedUser
+    }else{
+        try{
+            [string]([Security.Principal.NTAccount]::new($RequestedUser)).Translate(
+                [Security.Principal.SecurityIdentifier]
+            ).Value
+        }catch{
+            throw 'SENSOR_BOUNDARY_USER_ID_UNRESOLVABLE'
+        }
+    }
+    if($sid -cnotmatch '^S-1-5-21-(?:\d+-){3}\d+$'){
+        throw 'SENSOR_BOUNDARY_USER_PROFILE_NOT_INTERACTIVE'
+    }
+    # R305: runas with a credential prompt can launch as a different admin.
+    # Fail BEFORE any sensor log/result/ProgramFiles/task mutation if the
+    # actual elevated process identity is not the intended user's SID.
+    $effective=[Security.Principal.WindowsIdentity]::GetCurrent()
+    if($null -eq $effective -or $null -eq $effective.User -or
+       -not [string]::Equals([string]$effective.User.Value,$sid,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'SENSOR_BOUNDARY_ELEVATED_TOKEN_ACCOUNT_MISMATCH'
+    }
+    $profileKey='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\'+$sid
+    $entry=Get-ItemProperty -LiteralPath $profileKey -ErrorAction Stop
+    if([string]::IsNullOrWhiteSpace([string]$entry.ProfileImagePath)){
+        throw 'SENSOR_BOUNDARY_PROFILE_MISSING'
+    }
+    $profile=[IO.Path]::GetFullPath(
+        [Environment]::ExpandEnvironmentVariables([string]$entry.ProfileImagePath)
+    ).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    if($profile.StartsWith('\\') -or [IO.Path]::GetPathRoot($profile) -ceq $profile){
+        throw 'SENSOR_BOUNDARY_PROFILE_NOT_LOCAL'
+    }
+    $expectedRoot=[IO.Path]::GetFullPath((Join-Path $profile 'AppData\Local\TaskbarMonitorEnhanced'))
+    if(-not [IO.Path]::IsPathRooted($RequestedAppRoot) -or
+       -not [string]::Equals([IO.Path]::GetFullPath($RequestedAppRoot),
+               $expectedRoot,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'SENSOR_BOUNDARY_APP_ROOT_OUTSIDE_USER_PROFILE'
+    }
+    if(-not [IO.Path]::IsPathRooted($RequestedPayload)){
+        throw 'SENSOR_BOUNDARY_PAYLOAD_NOT_ABSOLUTE'
+    }
+    $payload=[IO.Path]::GetFullPath($RequestedPayload)
+    $name=[IO.Path]::GetFileName($payload.TrimEnd([IO.Path]::DirectorySeparatorChar))
+    $prefix=if($RequestedMode -ceq 'Install'){'tbme_setup_'}else{'tbme_uninstall_'}
+    # Only direct children of this user's default Temp root are trusted. A
+    # profile-wide prefix would also accept Downloads or arbitrary subfolders.
+    # Nonstandard redirected TEMP locations fail closed (optional sensors degrade).
+    $expectedTempParent=[IO.Path]::GetFullPath(
+        (Join-Path $profile 'AppData\Local\Temp')
+    ).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    if(-not [string]::Equals([IO.Path]::GetDirectoryName($payload),
+                             $expectedTempParent,[StringComparison]::OrdinalIgnoreCase) -or
+       $name -cnotmatch ('^'+$prefix+'[0-9a-f]{32}$')){
+        throw 'SENSOR_BOUNDARY_PAYLOAD_OUTSIDE_USER_TEMP'
+    }
+    $trustedProgramFiles=[Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+    if(-not [string]::Equals([IO.Path]::GetFullPath($trustedProgramFiles),
+              [IO.Path]::GetFullPath($env:ProgramFiles),[StringComparison]::OrdinalIgnoreCase)){
+        throw 'SENSOR_BOUNDARY_PROGRAMFILES_REDIRECT'
+    }
+    $brokerRoot=Join-Path $trustedProgramFiles 'TaskbarMonitorEnhanced\SensorBroker'
+    $candidates=@(
+       $profile,$expectedRoot,$payload,$brokerRoot,
+       (Join-Path $expectedRoot 'Logs'),
+       (Join-Path $expectedRoot 'Logs\sensor_install.log'),
+       (Join-Path $expectedRoot 'Logs\sensor_install_result.json'),
+       (Join-Path $expectedRoot 'SensorBackend\LibreHardwareMonitor-0.9.6\LibreHardwareMonitorLib.dll'),
+       (Join-Path $expectedRoot 'cpu_temp_broker.json'),
+       (Join-Path $expectedRoot 'gpu_temp_broker.json'),
+       (Join-Path $expectedRoot 'storage_temp_broker.json'),
+       (Join-Path $expectedRoot 'sensor_supervisor_state.json'),
+       (Join-Path $payload 'TBME_Setup_Elevated_Helper.ps1'),
+       (Join-Path $payload 'TaskbarMonitorSensorBroker.exe'),
+       (Join-Path $payload 'TaskbarMonitorSensorSupervisor.exe'),
+       (Join-Path $brokerRoot 'TaskbarMonitorSensorBroker.exe'),
+       (Join-Path $brokerRoot 'TaskbarMonitorSensorSupervisor.exe')
+    )
+    foreach($path in $candidates){Assert-SensorBoundaryNoReparse $path}
+    $script:ValidatedSensorProfileRoot=$profile
+    return $sid
+}
+$validatedSensorSid=Assert-SensorPrivilegedBoundary $Mode $PayloadDir $AppRoot $UserId
+
+
 $TaskName='TaskbarMonitorEnhanced Sensor Broker'
 $BrokerRoot=Join-Path $env:ProgramFiles 'TaskbarMonitorEnhanced\SensorBroker'
 $LogsRoot=Join-Path $AppRoot 'Logs'

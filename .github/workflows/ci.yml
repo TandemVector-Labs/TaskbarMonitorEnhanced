@@ -84,6 +84,14 @@ jobs:
           & $osPS -NoProfile -NonInteractive -File ./build/Test-InstallerInvocationSafety-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Pinned sensor/Main/deferred-cleanup source admission failed' }
 
+      - name: Privileged sensor prewrite identity boundary and compact-source parse (4 negatives)
+        shell: pwsh
+        run: |
+          $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $ps -PathType Leaf)) { throw 'Windows PowerShell 5.1 unavailable' }
+          & $ps -NoProfile -NonInteractive -File ./build/Test-SensorPrivilegedBoundary-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Privileged sensor owner/prewrite gate failed' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
