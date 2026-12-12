@@ -104,6 +104,18 @@ jobs:
           & $winPS -NoProfile -NonInteractive -File ./build/Test-R090-SensorResultSchema-Native.ps1 -AssemblyPath $installer
           if ($LASTEXITCODE -ne 0) { throw 'R090 typed status negative and bounded frame tests failed' }
 
+      - name: R090 OS-native different-SID pipe DACL denial (hosted Windows only)
+        shell: pwsh
+        run: |
+          # R090 fixture creates and removes one random local test account on
+          # disposable GitHub-hosted Windows, never a real owner device.
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          $installer = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'R090 native PE input unavailable' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R090-NamedPipeCrossSid-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R090 real Win32 different-SID pipe access boundary failed' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
