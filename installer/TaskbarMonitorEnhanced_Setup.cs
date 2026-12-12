@@ -991,9 +991,16 @@ if([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -cne $expectedS
 $profile=[IO.Path]::GetFullPath([Environment]::GetFolderPath('UserProfile')).TrimEnd('\')
 $local=[IO.Path]::GetFullPath([Environment]::GetFolderPath('LocalApplicationData')).TrimEnd('\')
 $expectedLocal=[IO.Path]::GetFullPath([IO.Path]::Combine($profile,'AppData','Local')).TrimEnd('\')
+$profileKey='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\'+$expectedSid
+$profileEntry=Get-ItemProperty -LiteralPath $profileKey -ErrorAction Stop
+if([string]::IsNullOrWhiteSpace([string]$profileEntry.ProfileImagePath)){
+    throw 'TBME_CLEANUP_PROFILE_REGISTRY_MISSING'
+}
+$registeredProfile=[IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables([string]$profileEntry.ProfileImagePath)).TrimEnd('\')
 $expectedRoot=[IO.Path]::GetFullPath([IO.Path]::Combine($local,'TaskbarMonitorEnhanced'))
 if($profile.StartsWith('\\') -or $local.StartsWith('\\') -or
-   -not [string]::Equals($local,$expectedLocal,[StringComparison]::OrdinalIgnoreCase)){
+   -not [string]::Equals($local,$expectedLocal,[StringComparison]::OrdinalIgnoreCase) -or
+   -not [string]::Equals($profile,$registeredProfile,[StringComparison]::OrdinalIgnoreCase)){
     throw 'TBME_CLEANUP_ROOT_NOT_CANONICAL'
 }
 try{

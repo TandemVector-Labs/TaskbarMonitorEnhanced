@@ -101,6 +101,10 @@ try{
     $cleanupScript.Contains('__ROOT_B64__') -or
     -not $cleanupScript.Contains('$expectedLocal=') -or
     -not $cleanupScript.Contains('$expectedRoot=') -or
+    -not $cleanupScript.Contains('Get-ItemProperty -LiteralPath $profileKey -ErrorAction Stop') -or
+    -not $cleanupScript.Contains('TBME_CLEANUP_PROFILE_REGISTRY_MISSING') -or
+    -not $cleanupScript.Contains('$registeredProfile=') -or
+    -not $cleanupScript.Contains('[string]::Equals($profile,$registeredProfile') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_ROOT_NOT_CANONICAL') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_ANCESTOR_REPARSE') -or
     -not $cleanupScript.Contains('TBME_CLEANUP_PATH_ESCAPED_OWNER_ROOT') -or
