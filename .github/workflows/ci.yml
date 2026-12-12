@@ -115,11 +115,11 @@ jobs:
           $r = Get-Content ./artifacts/ci-runtime/SUMMARY.json -Raw | ConvertFrom-Json
           if ($r.Status -ne 'PASS' -or $r.Mode -ne 'CI_PORTABLE_5' -or @($r.Results).Count -ne 5 -or @($r.Results | Where-Object Status -ne 'PASS').Count -ne 0) { throw 'Five portable CI runtime probes did not PASS. Installed health and Start/Shell probes remain separate stable gates.' }
 
-      - name: Trusted Windows Task Scheduler launch spec (PATH poison negative)
+      - name: R351 pinned OS schtasks command excludes PATH shadow
         shell: pwsh
         run: |
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-ScheduledTaskKnownFolder-Native.ps1 -Executable ./build/_out/App/TaskbarMonitorEnhanced.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Trusted Task Scheduler launch specification regression failed.' }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R351-TrustedSchtasks-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R351 pinned Windows Task Scheduler command security regression failed.' }
 
       - name: Generate SPDX 2.3 SBOM
         shell: pwsh
