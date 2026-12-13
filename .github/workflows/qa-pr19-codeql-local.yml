@@ -144,5 +144,25 @@ jobs:
               '${{ matrix.variant }} primary='+$primary+' source='+$first+
               ' sink='+$last+' hops='+$hops
           }
+          # Regression guard only: two still-unresolved command flows are
+          # NOT dismissed or considered safe. New rules/locations fail closed;
+          # fewer surviving findings are allowed, so real fixes can pass.
+          if ('${{ matrix.variant }}' -eq 'pr19-head') {
+            if ($paths -ne 0 -or $commands -gt 2) {
+              throw ('QA_CODEQL_PR19_SOURCE_REGRESSION command='+$commands+' path='+$paths)
+            }
+            $allowedPrimary=@('TaskbarMonitorEnhanced_Setup.cs:348',
+                              'TaskbarMonitorEnhanced_Setup.cs:979')
+            foreach ($item in $survivors) {
+              if (@($item.locations).Count -lt 1) {
+                throw 'QA_CODEQL_PR19_UNEXPECTED_COMMAND_LOCATION_MISSING'
+              }
+              $primary=RepoCodeLocation $item.locations[0].physicalLocation
+              if ($allowedPrimary -cnotcontains $primary) {
+                throw ('QA_CODEQL_PR19_NEW_COMMAND_SINK_LOCATION_'+$primary)
+              }
+            }
+            'QA_CODEQL_PR19_UNRESOLVED_FLOW_REGRESSION_GUARD=PASS known_command='+$commands+' path='+$paths+' owner_review=OPEN'
+          }
           # Do not publish raw SARIF, local exploit locations or source snippets.
           'QA_CODEQL_EXECUTION_PASS_NOT_SECURITY_ACCEPTANCE'
