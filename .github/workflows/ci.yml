@@ -66,6 +66,17 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1
 
+      - name: R155 pre-recovery newer-install downgrade fence (compiled, no installation)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf)) { throw 'Windows PowerShell 5.1 unavailable' }
+          $contract = './build/Test-UpgradeContract-R155.ps1'
+          $setup = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'TBME_R155_PRE_RECOVERY_CONTRACT'
+          & $winPS -NoProfile -NonInteractive -File $contract -SetupPath $setup -OutDir $out
+          if ($LASTEXITCODE -ne 0) { throw 'R155 compiled version and pre-recovery non-downgrade contract failed' }
+
       - name: Native in-process installer shortcut and foreign-link safety (hosted Windows)
         shell: pwsh
         run: |
