@@ -2375,10 +2375,39 @@ internal static partial class SetupProgram
         return outcome;
     }
 
+    // Refuse a downgrade before inspecting or replaying a transaction journal.
+    // This legacy 1.7.2 Setup cannot recover an installation from a newer release.
+    // The check is read-only and independent of a missing Main during interrupted swap.
+    static void AssertRecoveryVersionFence(string stateVersion,string registryVersion)
+    {
+        System.Version target=new System.Version(Version);
+        foreach(string raw in new string[]{stateVersion,registryVersion})
+        {
+            if(String.IsNullOrWhiteSpace(raw))continue;
+            System.Version installed;
+            if(!System.Version.TryParse(raw,out installed))
+                throw new InvalidDataException("Unrecognized installed version before recovery; no mutation.");
+            if(installed.CompareTo(target)>0)
+                throw new InvalidOperationException("Newer installed product detected; older Setup cannot recover or downgrade it.");
+        }
+    }
+
+    static void RefuseNewerInstalledVersionBeforeRecovery()
+    {
+        string stateVersion=File.Exists(UPath("install_state.json"))?CurrentInstalledVersion():null;
+        string registeredVersion=null;
+        using(RegistryKey key=Registry.CurrentUser.OpenSubKey(UninstallKey,false))
+        {
+            if(key!=null)registeredVersion=Convert.ToString(key.GetValue("DisplayVersion"));
+        }
+        AssertRecoveryVersionFence(stateVersion,registeredVersion);
+    }
+
     static SensorOutcome UpgradeExisting()
     {
         if(!Directory.Exists(AppRoot))throw new InvalidOperationException("Canonical user app root missing; /update cannot create a second installation.");
         CheckNoReparse(AppRoot);
+        RefuseNewerInstalledVersionBeforeRecovery();
         // Recovery must run before AppExe identity checks: an interrupted file swap
         // can temporarily leave the main EXE absent while the exact backup is intact.
         RecoverUpgradeStageIfAny();

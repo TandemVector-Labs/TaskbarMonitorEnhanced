@@ -13,6 +13,36 @@ $newState=$t.GetMethod('NewInstallState',$f)
 $legacy=$t.GetMethod('LegacyExpected',$f)
 $optional=$t.GetMethod('IsOptionalStableLegacyRoot',$f)
 if($t.GetField('Version',$f).GetRawConstantValue() -cne '1.7.2'){throw 'R155_COMPILED_VERSION_NOT_172'}
+
+# Guard the owner-installed 1.7.10+ against *any* older Setup journal recovery.
+# Reflection tests are pure: no owner state/registry or installer entrypoint invoked.
+$recoveryFence=$t.GetMethod('AssertRecoveryVersionFence',$f)
+if($null -eq $recoveryFence){throw 'R155_PRE_RECOVERY_FENCE_MISSING'}
+$preRecoveryCases=0;$preRecoveryRejected=0
+foreach($v in @('1.6.0','1.7.0','1.7.1','1.7.2')){
+ [void]$recoveryFence.Invoke($null,[object[]]@($v,$v));$preRecoveryCases++
+}
+[void]$recoveryFence.Invoke($null,[object[]]@($null,'1.7.1'));$preRecoveryCases++
+[void]$recoveryFence.Invoke($null,[object[]]@('1.7.1',$null));$preRecoveryCases++
+foreach($v in @('1.7.3','1.7.10','1.8.0','2.0.0','malformed')){
+ foreach($scope in @('state','registry')){
+  $state=if($scope -eq 'state'){$v}else{'1.7.1'}
+  $registered=if($scope -eq 'registry'){$v}else{'1.7.1'}
+  $refused=$false
+  try{[void]$recoveryFence.Invoke($null,[object[]]@($state,$registered))}catch{$refused=$true}
+  if(!$refused){throw ('R155_DOWNGRADE_FENCE_ACCEPTED '+$scope+' '+$v)}
+  $preRecoveryRejected++
+ }
+}
+$setupSourcePath=Join-Path (Split-Path $PSScriptRoot -Parent) 'installer\TaskbarMonitorEnhanced_Setup.cs'
+$setupSource=[IO.File]::ReadAllText($setupSourcePath)
+$upgradeAt=$setupSource.IndexOf('static SensorOutcome UpgradeExisting()', [StringComparison]::Ordinal)
+if($upgradeAt -lt 0){throw 'R155_UPGRADE_SOURCE_NOT_FOUND'}
+$upgradeStart=$setupSource.Substring($upgradeAt,[Math]::Min(800,$setupSource.Length-$upgradeAt))
+$guardAt=$upgradeStart.IndexOf('RefuseNewerInstalledVersionBeforeRecovery();',[StringComparison]::Ordinal)
+$recoverAt=$upgradeStart.IndexOf('RecoverUpgradeStageIfAny();',[StringComparison]::Ordinal)
+if($guardAt -lt 0 -or $recoverAt -le $guardAt){throw 'R155_RECOVERY_PRECHECK_NOT_BEFORE_STAGE'}
+
 $cases=0;$negative=0
 foreach($v in @('1.6.0','1.7.0','1.7.1','1.7.2')){
  $before='{ "ProductIdentity":"LOCKED", "Version":"'+$v+'", "PublicVersion":"'+$v+'", "Unrelated":"preserve literal 1.7.1", "Custom":{"x":17}, "ProtocolVersion":"1.1.2+r21" }'
