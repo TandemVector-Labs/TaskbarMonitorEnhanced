@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$AssemblyPath)
 
 # R090 — disposable GitHub-hosted Windows ONLY. UAC is disabled on these
@@ -40,8 +40,32 @@ if(-not (Get-Command New-LocalUser -ErrorAction SilentlyContinue) -or
 }
 $asm=[Reflection.Assembly]::LoadFile($pe)
 $t=$asm.GetType('SetupProgram+SensorStatusReceiver',$true)
+$pinvoke=@"
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class TbmeR090TokenNative
+{
+    [DllImport("advapi32.dll",EntryPoint="LogonUserW",
+       CharSet=CharSet.Unicode,SetLastError=true)]
+    public static extern bool LogonUser(string username,string domain,
+       string password,int logonType,int provider,out IntPtr token);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    public static extern bool CloseHandle(IntPtr token);
+    // Return the *exact* Win32 CreateFileW security access result: timeout,
+    // pipe-busy and general I/O errors do NOT count as access-denied.
+    [DllImport("kernel32.dll",EntryPoint="CreateFileW",
+       CharSet=CharSet.Unicode,SetLastError=true)]
+    public static extern SafeFileHandle CreateFile(
+       string fileName,uint desiredAccess,uint shareMode,
+       IntPtr securityAttributes,uint creationDisposition,
+       uint flagsAndAttributes,IntPtr templateFile);
+}
+"@
+Add-Type -TypeDefinition $pinvoke -ErrorAction Stop
 $receiver=[Activator]::CreateInstance($t,$true)
-$child=$null
+$ctx=$null
+$token=[IntPtr]::Zero
 $created=$false
 $name='tbme90_'+([guid]::NewGuid().ToString('N').Substring(0,8))
 try{
@@ -62,7 +86,6 @@ try{
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($random)
     $password=('X7!a'+[Convert]::ToBase64String($random).Replace('/','z').Replace('+','y'))
     $secure=ConvertTo-SecureString $password -AsPlainText -Force
-    $password=$null
     $user=New-LocalUser -Name $name -Password $secure -Description 'Ephemeral GitHub Actions R090 SID boundary test' -AccountExpires ((Get-Date).AddHours(2)) -ErrorAction Stop
     $created=$true
     $sid=$user.SID.Value
@@ -72,55 +95,68 @@ try{
     'R090_EPHEMERAL_DIFFERENT_LOCAL_ACCOUNT_CREATED=TRUE'
     $pipeName=[string]$t.GetField('Name',[Reflection.BindingFlags]'Public,Instance').GetValue($receiver)
     if($pipeName -notmatch '^tbme_sensor_[a-f0-9]{32}$'){throw 'R090_REAL_RANDOM_PIPE_NAME_INVALID'}
-    $encodedCurrent=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($current))
-    $encodedAlternate=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sid))
-    $clientSource=@'
-$ErrorActionPreference='Stop'
-$current=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__CURRENT__'))
-$expected=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__ALTERNATE__'))
-$actual=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-if($actual -cne $expected -or $actual -ceq $current){exit 43}
-$c=[IO.Pipes.NamedPipeClientStream]::new('.','__PIPE__',[IO.Pipes.PipeDirection]::InOut)
-try{
-    $c.Connect(3500)
-    # An unexpected successful connection is a security regression.
-    exit 41
-}catch [UnauthorizedAccessException]{
-    exit 42
-}catch [IO.IOException]{
-    exit 42
-}catch [TimeoutException]{
-    exit 42
-}catch{
-    exit 44
-}finally{
-    $c.Dispose()
-}
-'@
-    $clientSource=$clientSource.Replace('__CURRENT__',$encodedCurrent).Replace('__ALTERNATE__',$encodedAlternate).Replace('__PIPE__',$pipeName)
-    $code=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($clientSource))
-    $ps=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $cred=[Management.Automation.PSCredential]::new(($env:COMPUTERNAME+'\'+$name),$secure)
-    $child=Start-Process -FilePath $ps -Credential $cred -ArgumentList ('-NoProfile -NonInteractive -EncodedCommand '+$code) -WorkingDirectory $env:SystemRoot -PassThru -WindowStyle Hidden -ErrorAction Stop
-    if(-not $child){throw 'R090_ALTERNATE_PROCESS_UNAVAILABLE'}
-    if(-not $child.WaitForExit(12000)){
-        try{$child.Kill()}catch{}
-        throw 'R090_OTHER_USER_PROCESS_TIMEOUT'
+    # R092: a real Windows interactive logon token (a distinct temporary SID)
+    # is impersonated synchronously for the EXACT named-pipe CreateFile access
+    # check. No second process / user profile / UAC / driver is launched.
+    # .NET Framework 4.8 WindowsIdentity.Impersonate requires mandatory Undo.
+    $token=[IntPtr]::Zero
+    if(-not [TbmeR090TokenNative]::LogonUser($name,$env:COMPUTERNAME,$password,2,0,[ref]$token)){
+        $errorCode=[Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        throw ('R090_LOGONUSER_WIN32_ERROR_'+$errorCode)
     }
-    if($child.ExitCode -eq 43){throw 'R090_OTHER_USER_PROCESS_SID_ASSERTION_FAILED'}
-    if($child.ExitCode -eq 41){throw 'R090_WRONG_SID_CONNECTED_TO_REQUESTER_PIPE'}
-    if($child.ExitCode -ne 42){throw ('R090_OTHER_USER_PROCESS_UNEXPECTED_EXIT_'+$child.ExitCode)}
+    $password=$null
+    $ctx=[Security.Principal.WindowsIdentity]::Impersonate($token)
+    $kernelStatus=-1
+    $pathToPipe='\\.\pipe\'+$pipeName
+    # Request the same duplex rights as an actual NamedPipeClientStream.
+    $requested=[uint32]3221225472 # GENERIC_READ|GENERIC_WRITE (0xc0000000)
+    try{
+        $effective=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if($effective -cne $sid -or $effective -ceq $current){
+            throw 'R090_IMPERSONATED_THREAD_OS_SID_NOT_SECOND_ACCOUNT'
+        }
+        $handle=[TbmeR090TokenNative]::CreateFile(
+           $pathToPipe,$requested,[uint32]0,[IntPtr]::Zero,
+           [uint32]3,[uint32]0,[IntPtr]::Zero)
+        # Marshal.GetLastWin32Error must be captured before closing the handle.
+        $kernelStatus=if($handle.IsInvalid){
+            [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+        }else{0}
+        $handle.Dispose()
+    }finally{
+        $ctx.Undo()
+        $ctx.Dispose()
+        $ctx=$null
+        [void][TbmeR090TokenNative]::CloseHandle($token)
+        $token=[IntPtr]::Zero
+    }
+    if($kernelStatus -ne 5){
+        throw ('R090_OTHER_SID_DID_NOT_GET_WIN32_ACCESS_DENIED_5;OS_CODE='+$kernelStatus)
+    }
+    'R090_OTHER_SID_REAL_KERNEL_ACCESS_DENIED_5=PASS'
+    # Positive control is essential: a missing/busy pipe could otherwise
+    # be misreported as a security denial. Prove the same endpoint accepts
+    # the authorized requester SID immediately afterward.
+    $ownHandle=[TbmeR090TokenNative]::CreateFile(
+       $pathToPipe,$requested,[uint32]0,[IntPtr]::Zero,
+       [uint32]3,[uint32]0,[IntPtr]::Zero)
+    $ownerWin32=if($ownHandle.IsInvalid){
+        [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    }else{0}
+    $ownHandle.Dispose()
+    if($ownerWin32 -ne 0){
+        throw ('R090_EXPECTED_SAME_SID_PIPE_POSITIVE_CONTROL_FAILED;OS_CODE='+$ownerWin32)
+    }
+    'R090_ORIGINAL_REQUESTER_SID_CONNECTED_POSITIVE_CONTROL=PASS'
     if([bool]$t.GetProperty('HasResult',[Reflection.BindingFlags]'Public,Instance').GetValue($receiver,$null)){
-        throw 'R090_UNAUTHORIZED_FRAME_WAS_ADMITTED'
+        throw 'R090_UNAUTHORIZED_FRAME_ADMITTED'
     }
-    'R090_OS_DIFFERENT_SID_CLIENT_DENIED_PIPE=PASS'
-    'R090_UAC_CONSENT_AND_ELEVATED_CHILD_NOT_TESTED=TRUE'
+    'R090_WINDOWS_DISTINCT_SID_TOKEN_DENIED_NAMED_PIPE=PASS'
+    'R090_REAL_UAC_AND_SEPARATE_PROCESS_UNTESTED=TRUE'
     'R090_BOTH_OWNER_DEVICES_UNTOUCHED=TRUE'
 }finally{
-    if($child){
-        if(-not $child.HasExited){try{$child.Kill();$child.WaitForExit(3000)|Out-Null}catch{}}
-        $child.Dispose()
-    }
+    if($ctx){$ctx.Undo();$ctx.Dispose()}
+    if($token -ne [IntPtr]::Zero){[void][TbmeR090TokenNative]::CloseHandle($token)}
     $receiver.Dispose()
     if($created){
         Remove-LocalUser -Name $name -ErrorAction Stop
@@ -130,5 +166,6 @@ try{
         'R090_EPHEMERAL_OTHER_ACCOUNT_REMOVED=PASS'
     }
     $secure=$null
+    $password=$null
     $random=$null
 }
