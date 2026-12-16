@@ -12,10 +12,18 @@ namespace TaskbarMonitorEnhanced
 {
     internal static class WorkspaceSelfTest
     {
+        // Tests write disposable records only below this user-owned native
+        // Windows LocalAppData root; ambient TEMP/TMP must not redirect them.
+        internal static string FixtureTempRoot()
+        {
+            string root=Path.Combine(WindowsFolderRoots.LocalAppData(),"Temp");
+            Directory.CreateDirectory(root);
+            return root;
+        }
         private static void Check(bool condition,string name){if(!condition)throw new Exception(name);}
         private static void CheckTrafficLedger()
         {
-            string dir=Path.Combine(Path.GetTempPath(),"tbme_traffic_test_"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
+            string dir=Path.Combine(FixtureTempRoot(),"tbme_traffic_test_"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
             try
             {
                 DateTime day=DateTime.Today;string path=Path.Combine(dir,"traffic.json");var cfg=new AppConfig();
@@ -75,7 +83,7 @@ namespace TaskbarMonitorEnhanced
             var r=MetricStatistics.Calculate(Enumerable.Range(1,20).Select(x=>(double?)x));
             Check(r.Count==20&&r.P95==19&&r.Average==10.5,"nearest-rank P95 and arithmetic mean");
             Check(MetricStatistics.Calculate(new double?[]{null,Double.NaN,Double.PositiveInfinity}).Count==0,"nonfinite statistics excluded");
-            string path=Path.Combine(Path.GetTempPath(),"tbme_profile_guard_"+Guid.NewGuid().ToString("N")+".json");
+            string path=Path.Combine(FixtureTempRoot(),"tbme_profile_guard_"+Guid.NewGuid().ToString("N")+".json");
             try
             {
                 var c=new AppConfig{StartWithWindows=true,RecordTrafficHistory=false,EnableUsageNotifications=false};
@@ -190,7 +198,7 @@ namespace TaskbarMonitorEnhanced
                 string profile=WorkspaceExport.Profile(c);
                 Check(profile.Contains("TBME-Presentation-1"),"profile marker");
                 Check(!profile.Contains("StartWithWindows")&&!profile.Contains("RecordTrafficHistory")&&!profile.Contains("EnableTemperatureNotifications"),"profile allowlist");
-                string temp=Path.Combine(Path.GetTempPath(),"tbme-workspace-profile-"+Guid.NewGuid().ToString("N")+".json");
+                string temp=Path.Combine(FixtureTempRoot(),"tbme-workspace-profile-"+Guid.NewGuid().ToString("N")+".json");
                 try
                 {
                     File.WriteAllText(temp,profile,new UTF8Encoding(false));
