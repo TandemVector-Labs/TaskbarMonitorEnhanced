@@ -129,7 +129,51 @@ try {
     }
     $checks += 1
     if($checks -ne 12){throw ('TBME_SHORTCUT_CHECK_COUNT_'+$checks)}
-    'TBME_INSTALLER_INPROCESS_SHORTCUT_BOUNDARY_PASS Cases=12 NO_OWNER_MUTATION'
+    $delete=$type.GetMethod('DeleteOwnedShortcut',$flags)
+    if(!$delete){throw 'NATIVE_OWNED_SHORTCUT_DELETE_METHOD_MISSING'}
+    $owned=Join-Path $fixture 'owned-removal.lnk'
+    $method.Invoke($null,[object[]]@([string]$owned,[string]$target,[string]'',[string]'owned synthetic')) | Out-Null
+    if(-not [IO.File]::Exists($owned)){throw 'OWNED_SHORTCUT_FIXTURE_NOT_CREATED'}
+    if(-not [bool]$delete.Invoke($null,[object[]]@([string]$owned,[string]$target,[string]''))
+        -or [IO.File]::Exists($owned)){throw 'OWNED_SHORTCUT_NOT_REMOVED'}
+    $checks+=1
+    if([bool]$delete.Invoke($null,[object[]]@([string]$foreign,[string]$target,[string]''))
+        -or (Digest $foreign) -cne $foreignHash){throw 'FOREIGN_SHORTCUT_WRONGFULLY_REMOVED'}
+    $checks+=1
+    $known=$assembly.GetType('InstallerWindowsFolders',$true)
+    $folderExpected=@(
+      @{Name='Desktop';Path=[Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)},
+      @{Name='Programs';Path=[Environment]::GetFolderPath([Environment+SpecialFolder]::Programs)},
+      @{Name='Startup';Path=[Environment]::GetFolderPath([Environment+SpecialFolder]::Startup)}
+    )
+    $oldEnv=@{}
+    foreach($key in @('USERPROFILE','APPDATA','LOCALAPPDATA')){
+        $oldEnv[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
+    }
+    try {
+        foreach($key in $oldEnv.Keys){
+            [Environment]::SetEnvironmentVariable($key,'Z:\TBME_FOREIGN_SHORTCUT_FOLDER','Process')
+        }
+        foreach($item in $folderExpected){
+            $resolver=$known.GetMethod($item.Name,$flags)
+            if(!$resolver){throw ('NATIVE_SHORTCUT_FOLDER_METHOD_MISSING_'+$item.Name)}
+            $actual=[string]$resolver.Invoke($null,[object[]]@())
+            if(-not [string]::Equals([IO.Path]::GetFullPath($actual),
+                                    [IO.Path]::GetFullPath($item.Path),
+                                    [StringComparison]::OrdinalIgnoreCase)){
+                throw ('NATIVE_SHORTCUT_FOLDER_ENV_HIJACK_'+$item.Name)
+            }
+            $checks+=1
+        }
+    }
+    finally {
+        foreach($key in $oldEnv.Keys){
+            [Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')
+        }
+    }
+    if($checks -ne 17){throw ('TBME_SHORTCUT_OWNERSHIP_EXTENDED_COUNT_'+$checks)}
+    'TBME_INSTALLER_NATIVE_SHORTCUT_BOUNDARY_PASS Cases=17 FOREIGN_PRESERVED OWNED_REMOVED GUID_FOLDERS_PASSED NO_OWNER_MUTATION'
+
 }
 finally {
     # This directory is newly created under the hosted runner's RUNNER_TEMP.
