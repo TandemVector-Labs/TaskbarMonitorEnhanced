@@ -66,6 +66,17 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1
 
+      - name: R155 pre-recovery newer-install downgrade fence (compiled, no installation)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf)) { throw 'Windows PowerShell 5.1 unavailable' }
+          $contract = './build/Test-UpgradeContract-R155.ps1'
+          $setup = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          $out = Join-Path $env:RUNNER_TEMP 'TBME_R155_PRE_RECOVERY_CONTRACT'
+          & $winPS -NoProfile -NonInteractive -File $contract -SetupPath $setup -OutDir $out
+          if ($LASTEXITCODE -ne 0) { throw 'R155 compiled version and pre-recovery non-downgrade contract failed' }
+
       - name: Native in-process installer shortcut and foreign-link safety (hosted Windows)
         shell: pwsh
         run: |
@@ -76,9 +87,71 @@ jobs:
           & $winPS -NoProfile -NonInteractive -File ./build/Test-InstallerShortcut-Native.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Synthetic installer COM shortcut or foreign-link safety regression failed' }
 
+      - name: R298 R317 R321 directory-pinned installer invocation guards (19 native negatives)
+        shell: pwsh
+        run: |
+          $osPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $osPS -PathType Leaf)) { throw 'Trusted Windows PowerShell 5.1 unavailable' }
+          & $osPS -NoProfile -NonInteractive -File ./build/Test-InstallerInvocationSafety-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned sensor/Main/deferred-cleanup source admission failed' }
+
+      - name: R326 actual pinned CreateProcess signed OS fixture (disposable Windows)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf)) { throw 'R326 trusted OS PowerShell unavailable' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R326-RealPinnedMainLaunch-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R326 real pinned CreateProcess signed fixture failed' }
+
+      - name: R304 actual non-elevated PowerShell hostile-user data-only (disposable Windows)
+        shell: pwsh
+        run: |
+          $winPS=Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if(-not (Test-Path -LiteralPath $winPS -PathType Leaf)){throw 'R304 native PowerShell host missing'}
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R304-RealPowerShellDataOnly-Native.ps1
+          if($LASTEXITCODE -ne 0){throw 'R304 no-UAC real child hostile data boundary failed'}
+
+      - name: Privileged sensor prewrite identity boundary and compact-source parse (4 negatives)
+        shell: pwsh
+        run: |
+          $ps = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $ps -PathType Leaf)) { throw 'Windows PowerShell 5.1 unavailable' }
+          & $ps -NoProfile -NonInteractive -File ./build/Test-SensorPrivilegedBoundary-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Privileged sensor owner/prewrite gate failed' }
+
+      - name: R080 R090 authenticated helper IPC and typed-status regressions (Windows)
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          $installer = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'R080/R090 Windows PS51 or compiled Setup missing' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R080-SensorStatusIpc-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R080 live PID/nonce/SID IPC boundary or passive asInvoker persistence failed' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R090-SensorResultSchema-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R090 typed status negative and bounded frame tests failed' }
+
+      - name: R090 OS-native different-SID pipe DACL denial (hosted Windows only)
+        shell: pwsh
+        run: |
+          # R090 fixture creates and removes one random local test account on
+          # disposable GitHub-hosted Windows, never a real owner device.
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          $installer = './build/_out/Setup/TaskbarMonitorEnhanced_Setup_1.7.2.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'R090 native PE input unavailable' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-R090-NamedPipeCrossSid-Native.ps1 -AssemblyPath $installer
+          if ($LASTEXITCODE -ne 0) { throw 'R090 real Win32 different-SID pipe access boundary failed' }
+
       - name: Verify deterministic clean-clone build
         shell: pwsh
         run: ./build/Verify-Determinism.ps1
+
+      - name: Sensor supervisor launch admission (no broker execution)
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-SensorLaunchContract-Native.ps1 -SupervisorExecutable ./build/_package/TaskbarMonitorSensorSupervisor.exe -BrokerExecutable ./build/_package/TaskbarMonitorSensorBroker.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Sensor launch admission regression failed.' }
 
       - name: Signed-staging separation regression (keep unsigned deterministic build pristine)
         shell: pwsh
@@ -124,6 +197,24 @@ jobs:
           # Its summary and thrown exceptions are authoritative, not a nullable LASTEXITCODE.
           $r = Get-Content ./artifacts/ci-runtime/SUMMARY.json -Raw | ConvertFrom-Json
           if ($r.Status -ne 'PASS' -or $r.Mode -ne 'CI_PORTABLE_5' -or @($r.Results).Count -ne 5 -or @($r.Results | Where-Object Status -ne 'PASS').Count -ne 0) { throw 'Five portable CI runtime probes did not PASS. Installed health and Start/Shell probes remain separate stable gates.' }
+
+      - name: R351 pinned OS schtasks command excludes PATH shadow
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R351-TrustedSchtasks-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R351 pinned Windows Task Scheduler command security regression failed.' }
+
+      - name: R352 pin Explorer and Task Manager to canonical Windows tools
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R352-PinnedWindowsUiTools-Native.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'R352 canonical Windows UI tools security regression failed.' }
+
+      - name: R357 owned-folder and ancestor junction regression (19 no-launch cases)
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -File ./build/Test-R357-OpenOwnedFolder-Native.ps1 -Executable ./build/_out/App/TaskbarMonitorEnhanced.exe
+          if ($LASTEXITCODE -ne 0) { throw 'R357 owned-directory and ancestor junction regression failed.' }
 
       - name: Generate SPDX 2.3 SBOM
         shell: pwsh
