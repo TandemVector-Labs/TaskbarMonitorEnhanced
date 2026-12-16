@@ -57,6 +57,10 @@ internal static class InstallerWindowsFolders
 
     // Default user-local temp directory selected from native Windows identity,
     // not environment TEMP/TMP, process PATH or an arbitrary caller path.
+    internal static string Desktop() {return Resolve("b4bfcc3a-db2c-424c-b029-7fe99a87c641");}
+    internal static string Programs() {return Resolve("a77f5d77-2e2b-44c3-a6a2-aba601054a51");}
+    internal static string Startup() {return Resolve("b97d20bb-f46a-4c97-ba10-5e3608430854");}
+
     internal static string UserTempRoot()
     {
         string root=Path.Combine(LocalAppData(),"Temp");
@@ -269,6 +273,17 @@ internal static partial class SetupProgram
             // deletion of user-owned content or an elevated fallback.
             return false;
         }
+    }
+
+    // Never delete an unrelated user's same-name Desktop or Start Menu link.
+    // Reuse the already native-tested COM ownership check from shortcut creation.
+    static bool DeleteOwnedShortcut(string path,string expectedTarget,string expectedArguments)
+    {
+        if(!IsOwnedShortcut(path,expectedTarget,expectedArguments))return false;
+        string full=Path.GetFullPath(path);
+        if((File.GetAttributes(full)&FileAttributes.ReparsePoint)!=0)return false;
+        File.Delete(full);
+        return !File.Exists(full);
     }
 
     static bool ShortcutNameOccupied(string path)
@@ -658,7 +673,7 @@ internal static partial class SetupProgram
         string backendRoot=Path.Combine(AppRoot,"SensorBackend","LibreHardwareMonitor-0.9.6");
         if(Directory.Exists(backendRoot))Directory.Delete(backendRoot,true);
         Directory.CreateDirectory(backendRoot);
-        string lhmZip=Path.Combine(Path.GetTempPath(),"tbme_lhm_"+Guid.NewGuid().ToString("N")+".zip");
+        string lhmZip=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_lhm_"+Guid.NewGuid().ToString("N")+".zip");
         Extract("Payload.LibreHardwareMonitor.zip",lhmZip);
         ZipFile.ExtractToDirectory(lhmZip,backendRoot);
         try{File.Delete(lhmZip);}catch{}
@@ -671,21 +686,21 @@ internal static partial class SetupProgram
         string uninstaller=Path.Combine(AppRoot,"Uninstall.exe");
         File.Copy(Application.ExecutablePath,uninstaller,true);
 
-        string desktopLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Product+".lnk");
-        string startLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+".lnk");
-        string repairLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+" - Repair Hardware Sensors.lnk");
+        string desktopLink=Path.Combine(InstallerWindowsFolders.Desktop(),Product+".lnk");
+        string startLink=Path.Combine(InstallerWindowsFolders.Programs(),Product+".lnk");
+        string repairLink=Path.Combine(InstallerWindowsFolders.Programs(),Product+" - Repair Hardware Sensors.lnk");
         Shortcut(startLink,AppExe);
         Shortcut(repairLink,uninstaller,"/repair-sensors","Repair or retry Taskbar Monitor Enhanced hardware sensors");
         if(desktop)Shortcut(desktopLink,AppExe);
-        else try{File.Delete(desktopLink);}catch{}
+        else try{DeleteOwnedShortcut(desktopLink,AppExe,"");}catch{}
 
-        string recoveryLink=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk");
+        string recoveryLink=Path.Combine(InstallerWindowsFolders.Startup(),"Taskbar Monitor Enhanced Startup Recovery.lnk");
         using(RegistryKey run=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")){
             if(startup)run.SetValue("TaskbarMonitorEnhanced","\""+AppExe+"\"");
             else run.DeleteValue("TaskbarMonitorEnhanced",false);
         }
         if(startup)Shortcut(recoveryLink,AppExe,"--startup-recovery","Delayed recovery launcher for Taskbar Monitor Enhanced Start-with-Windows.");
-        else try{File.Delete(recoveryLink);}catch{}
+        else try{DeleteOwnedShortcut(recoveryLink,AppExe,"--startup-recovery");}catch{}
 
         using(RegistryKey key=Registry.CurrentUser.CreateSubKey(UninstallKey)){
             key.SetValue("DisplayName",Product);
@@ -762,13 +777,13 @@ internal static partial class SetupProgram
         if(helperExit!=0)
             throw new InvalidOperationException("Protected sensor removal failed. Exit code: "+helperExit);
 
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),Product+".lnk"));}catch{}
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+".lnk"));}catch{}
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),Product+" - Repair Hardware Sensors.lnk"));}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(InstallerWindowsFolders.Desktop(),Product+".lnk"),AppExe,"");}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(InstallerWindowsFolders.Programs(),Product+".lnk"),AppExe,"");}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(InstallerWindowsFolders.Programs(),Product+" - Repair Hardware Sensors.lnk"),Path.Combine(AppRoot,"Uninstall.exe"),"/repair-sensors");}catch{}
 
         using(RegistryKey run=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
             run.DeleteValue("TaskbarMonitorEnhanced",false);
-        try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk"));}catch{}
+        try{DeleteOwnedShortcut(Path.Combine(InstallerWindowsFolders.Startup(),"Taskbar Monitor Enhanced Startup Recovery.lnk"),AppExe,"--startup-recovery");}catch{}
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey,false);
 
         string cleanup=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_cleanup_"+Guid.NewGuid().ToString("N")+".cmd");
