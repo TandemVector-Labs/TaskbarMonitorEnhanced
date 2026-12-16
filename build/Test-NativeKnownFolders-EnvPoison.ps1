@@ -155,6 +155,7 @@ try {
     [void][IO.Directory]::CreateDirectory($receipt)
     $sentinel=Join-Path $receipt 'FOREIGN_USER_BYTES_KEEP'
     [IO.File]::WriteAllText($sentinel,'FOREIGN_STAYS_PRIVATE',[Text.Encoding]::UTF8)
+    try {
     $tempPrior=[Environment]::GetEnvironmentVariable('RUNNER_TEMP','Process')
     $phasePrior=[Environment]::GetEnvironmentVariable('TBME_UPDATE_DIAGNOSTIC_PHASE','Process')
     $stderrOriginal=[Console]::Error
@@ -163,7 +164,7 @@ try {
         [Environment]::SetEnvironmentVariable('RUNNER_TEMP',$fixture,'Process')
         [Environment]::SetEnvironmentVariable('TBME_UPDATE_DIAGNOSTIC_PHASE','NEGATIVE_USER_EDIT','Process')
         [Console]::SetError($stderrCapture)
-        $testException=New-Object System.InvalidOperationException('R129_TEST_ONLY_FAILURE')
+        $testException=[InvalidOperationException]::new('R129_TEST_ONLY_FAILURE')
         $diagMethod.Invoke($null,[object[]]@($testException)) | Out-Null
     }
     finally {
@@ -173,7 +174,6 @@ try {
         $diagnosticText=$stderrCapture.ToString()
         $stderrCapture.Dispose()
     }
-    try {
         if(-not $diagnosticText.Contains('R129_FAIL_CLOSED_DIAGNOSTIC') -or
            -not $diagnosticText.Contains('TEST_PHASE=NEGATIVE_USER_EDIT') -or
            -not $diagnosticText.Contains('R129_TEST_ONLY_FAILURE')){
