@@ -19,7 +19,8 @@ foreach($f in @($main,$setup)){
 $expectedLocal=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData))
 $expectedProgram=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles))
 $expectedWindows=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows))
-$keys=@('LOCALAPPDATA','ProgramFiles','windir')
+$expectedSystem=[IO.Path]::GetFullPath([Environment]::SystemDirectory)
+$keys=@('LOCALAPPDATA','ProgramFiles','windir','TEMP','TMP','PATH','ComSpec')
 $backup=@{}
 foreach($key in $keys){$backup[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
 try {
@@ -58,6 +59,61 @@ try {
     if(-not [string]::Equals($setupRoot,$expectedRoot,[StringComparison]::OrdinalIgnoreCase)){
         throw 'SETUP_ROOT_ENV_POISON_REDIRECT'
     }
+    $installerRootType=$setupAssembly.GetType('InstallerWindowsFolders',$true)
+    foreach($item in @(
+      @{Method='ProgramFiles';Expected=$expectedProgram},
+      @{Method='System';Expected=$expectedSystem},
+      @{Method='UserTempRoot';Expected=(Join-Path $expectedLocal 'Temp')}
+    )){
+        $fn=$installerRootType.GetMethod($item.Method,$flags)
+        if($null -eq $fn){throw ('INSTALLER_NATIVE_METHOD_MISSING_'+$item.Method)}
+        $actual=[string]$fn.Invoke($null,[object[]]@())
+        if(-not [string]::Equals($actual,$item.Expected,[StringComparison]::OrdinalIgnoreCase)){
+            throw ('INSTALLER_NATIVE_ENV_POISON_REDIRECT_'+$item.Method)
+        }
+    }
+    foreach($item in @(
+      @{Method='CmdExe';Expected=(Join-Path $expectedSystem 'cmd.exe')},
+      @{Method='WindowsPowerShell';Expected=(Join-Path $expectedSystem 'WindowsPowerShell\v1.0\powershell.exe')}
+    )){
+        $fn=$installerRootType.GetMethod($item.Method,$flags)
+        if($null -eq $fn){throw ('INSTALLER_EXECUTABLE_RESOLVER_MISSING_'+$item.Method)}
+        $actual=[string]$fn.Invoke($null,[object[]]@())
+        if(-not [string]::Equals($actual,$item.Expected,[StringComparison]::OrdinalIgnoreCase)){
+            throw ('SYSTEM_EXECUTABLE_ENV_POISON_REDIRECT_'+$item.Method)
+        }
+    }
+    $builder=$setupType.GetMethod('BuildOwnedCleanupStartInfo',$flags)
+    if($null -eq $builder){throw 'OWNED_CLEANUP_SOURCE_BUILDER_MISSING'}
+    $nativeTemp=Join-Path $expectedLocal 'Temp'
+    $literal=Join-Path $nativeTemp ('tbme_cleanup_'+('a'*32)+'.cmd')
+    $psi=$builder.Invoke($null,[object[]]@([string]$literal))
+    if(-not [string]::Equals([string]$psi.FileName,(Join-Path $expectedSystem 'cmd.exe'),[StringComparison]::OrdinalIgnoreCase) -or
+       -not [string]::Equals([string]$psi.WorkingDirectory,$nativeTemp,[StringComparison]::OrdinalIgnoreCase) -or
+       $psi.Arguments -cne ('/D /V:OFF /C "'+$literal+'"') -or
+       $psi.UseShellExecute -or -not $psi.CreateNoWindow){
+        throw 'CLEANUP_COMMAND_SPEC_NOT_PROTECTED'
+    }
+    $reject=@(
+      [string]'',
+      [string]'Z:\ATTACKER_TBME_ENV_POISON\tbme_cleanup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.cmd',
+      (Join-Path $nativeTemp 'other.cmd'),
+      (Join-Path $nativeTemp 'tbme_cleanup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bat'),
+      (Join-Path $nativeTemp 'tbme_cleanup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaax.cmd'),
+      (Join-Path $nativeTemp '..\tbme_cleanup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.cmd'),
+      (Join-Path $nativeTemp 'tbme_cleanup_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.cmd & echo HI')
+    )
+    foreach($bad in $reject){
+        $denied=$false
+        try { $null=$builder.Invoke($null,[object[]]@([string]$bad)) }
+        catch {
+            $ex=$_.Exception.GetBaseException()
+            if($ex -is [IO.InvalidDataException]){$denied=$true}
+            else{throw}
+        }
+        if(-not $denied){throw ('FOREIGN_CLEANUP_EXECUTION_ADMITTED '+$bad)}
+    }
+    Write-Output 'TBME_NATIVE_FIXED_EXECUTABLES_CLEANUP_SPEC_NEGATIVE_PASS NO_PROCESS_LAUNCH'
     Write-Output 'TBME_NATIVE_KNOWNFOLDER_ENV_POISON_PASS Cases=5 MAIN_ROOT_SETUP_ROOT_FIXED_NO_PROCESS_LAUNCH'
 } finally {
     foreach($key in $keys){
