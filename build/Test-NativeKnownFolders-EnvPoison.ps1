@@ -19,8 +19,9 @@ foreach($f in @($main,$setup)){
 $expectedLocal=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData))
 $expectedProgram=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles))
 $expectedWindows=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows))
+$expectedStartup=[IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::Startup))
 $expectedSystem=[IO.Path]::GetFullPath([Environment]::SystemDirectory)
-$keys=@('LOCALAPPDATA','ProgramFiles','windir','TEMP','TMP','PATH','ComSpec')
+$keys=@('LOCALAPPDATA','ProgramFiles','windir','TEMP','TMP','PATH','ComSpec','APPDATA','USERPROFILE')
 $backup=@{}
 foreach($key in $keys){$backup[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
 try {
@@ -66,6 +67,21 @@ try {
         throw 'APP_OWNED_SCRATCH_ENV_POISON_REDIRECT'
     }
     Write-Output 'TBME_APP_NATIVE_SCRATCH_ENV_POISON_PASS'
+    $startupMethod=$folderType.GetMethod('Startup',$flags)
+    if(!$startupMethod){throw 'WIN32_STARTUP_KNOWNFOLDER_MISSING'}
+    $observedStartup=[string]$startupMethod.Invoke($null,[object[]]@())
+    if(-not [string]::Equals($observedStartup,$expectedStartup,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'WIN32_STARTUP_FOLDER_ENV_POISON'
+    }
+    $startupClass=$mainAssembly.GetType('TaskbarMonitorEnhanced.StartupManager',$true)
+    $recoveryProperty=$startupClass.GetProperty('RecoveryShortcutPath',[Reflection.BindingFlags]'Static,Public')
+    if(!$recoveryProperty){throw 'STARTUP_RECOVERY_PROPERTY_MISSING'}
+    $recovery=[string]$recoveryProperty.GetValue($null,[object[]]@())
+    if(-not [string]::Equals($recovery,(Join-Path $expectedStartup 'Taskbar Monitor Enhanced Startup Recovery.lnk'),
+                           [StringComparison]::OrdinalIgnoreCase)){
+        throw 'STARTUP_RECOVERY_SHORTCUT_ENV_POISON_REDIRECT'
+    }
+    Write-Output 'TBME_STARTUP_FOLDER_ENV_POISON_PASS'
     $setupAssembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($setup))
     $setupType=$setupAssembly.GetType('SetupProgram',$true)
     $property=$setupType.GetProperty('AppRoot',[Reflection.BindingFlags]'Static,NonPublic')
