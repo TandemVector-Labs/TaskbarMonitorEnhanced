@@ -66,6 +66,14 @@ jobs:
         shell: pwsh
         run: ./build/Build.ps1
 
+      - name: Native per-user and machine known folder roots ignore poisoned environment
+        shell: pwsh
+        run: |
+          $winPS = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+          if (-not (Test-Path -LiteralPath $winPS -PathType Leaf)) { throw 'System Windows PowerShell 5.1 absent' }
+          & $winPS -NoProfile -NonInteractive -File ./build/Test-NativeKnownFolders-EnvPoison.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Native Shell32 known-folder environment-poison regression failed' }
+
       - name: Native in-process installer shortcut and foreign-link safety (hosted Windows)
         shell: pwsh
         run: |
