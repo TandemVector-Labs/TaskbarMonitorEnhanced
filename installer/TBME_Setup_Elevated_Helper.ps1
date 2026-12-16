@@ -270,8 +270,7 @@ try{
 
     Import-Module ScheduledTasks
     $SupervisorExe=Join-Path $BrokerRoot 'TaskbarMonitorSensorSupervisor.exe'
-    $BrokerExe=Join-Path $BrokerRoot 'TaskbarMonitorSensorBroker.exe'
-    $Action=New-ScheduledTaskAction -Execute $SupervisorExe -Argument ('--broker "'+$BrokerExe+'" --output "'+$LiveJson+'"')
+    $Action=New-ScheduledTaskAction -Execute $SupervisorExe
     $Trigger=New-ScheduledTaskTrigger -AtLogOn -User $UserId
     $Principal=New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Highest
     $Settings=New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
