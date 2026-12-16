@@ -57,9 +57,42 @@ namespace TaskbarMonitorEnhanced
         public const int DefaultWidth = 1100;
     }
 
+    // Shell32 owns these per-user and fixed-machine paths. A process-provided
+    // LOCALAPPDATA, ProgramFiles or windir value must not select executable roots.
+    internal static class WindowsFolderRoots
+    {
+        [DllImport("shell32.dll", ExactSpelling=true)]
+        private static extern int SHGetKnownFolderPath(ref Guid folderId,uint flags,IntPtr token,out IntPtr path);
+
+        private static string Resolve(string knownFolderId)
+        {
+            Guid folder=new Guid(knownFolderId);
+            IntPtr ptr=IntPtr.Zero;
+            int hr=SHGetKnownFolderPath(ref folder,0,IntPtr.Zero,out ptr);
+            try
+            {
+                if(hr<0)Marshal.ThrowExceptionForHR(hr);
+                string p=Marshal.PtrToStringUni(ptr);
+                if(String.IsNullOrWhiteSpace(p)||p.Length<3||!Char.IsLetter(p[0])||
+                   p[1]!=':'||(p[2]!='\\'&&p[2]!='/')||
+                   p.IndexOf('"')>=0||p.IndexOf('%')>=0||
+                   p.IndexOf('\r')>=0||p.IndexOf('\n')>=0)
+                    throw new InvalidDataException("Windows known-folder path is not an absolute literal drive path.");
+                return Path.GetFullPath(p);
+            }
+            finally
+            {
+                if(ptr!=IntPtr.Zero)Marshal.FreeCoTaskMem(ptr);
+            }
+        }
+        internal static string LocalAppData() {return Resolve("f1b32785-6fba-4fcf-9d55-7b8e7f157091");}
+        internal static string ProgramFiles() {return Resolve("905e63b6-c1bf-494e-b29c-65b732d3d21a");}
+        internal static string Windows() {return Resolve("f38bf404-1d43-42f2-9305-67de0b28fc23");}
+    }
+
     internal static class AppPaths
     {
-        public static readonly string Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TaskbarMonitorEnhanced");
+        public static readonly string Root = Path.Combine(WindowsFolderRoots.LocalAppData(), "TaskbarMonitorEnhanced");
         public static readonly string Config = Path.Combine(Root, "config.json");
         public static readonly string ConfigBackup = Path.Combine(Root, "config.json.bak");
         public static readonly string Logs = Path.Combine(Root, "Logs");
@@ -3351,7 +3384,14 @@ namespace TaskbarMonitorEnhanced
 
         private static string FindNvidiaSmi()
         {
-            string[] c=new string[]{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"NVIDIA Corporation","NVSMI","nvidia-smi.exe"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"System32","nvidia-smi.exe")};foreach(string x in c)if(File.Exists(x))return x;return null;
+            string[] c=new string[]{
+                 Path.Combine(WindowsFolderRoots.ProgramFiles(),"NVIDIA Corporation","NVSMI","nvidia-smi.exe"),
+                 Path.Combine(WindowsFolderRoots.Windows(),"System32","nvidia-smi.exe")
+             };
+             foreach(string x in c)
+                 if(File.Exists(x) && (File.GetAttributes(x)&FileAttributes.ReparsePoint)==0)
+                     return Path.GetFullPath(x);
+             return null;
         }
 
         public void Dispose()
