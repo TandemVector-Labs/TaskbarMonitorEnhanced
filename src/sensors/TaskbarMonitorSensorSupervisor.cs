@@ -14,6 +14,31 @@ using System.Threading;
 [assembly: AssemblyVersion("1.3.0.0")]
 [assembly: AssemblyFileVersion("1.3.0.0")]
 
+// Fixed current-user Windows identity, not inherited LOCALAPPDATA or TEMP.
+internal static class SensorWindowsFolders
+{
+    [DllImport("shell32.dll",ExactSpelling=true)]
+    private static extern int SHGetKnownFolderPath(ref Guid folderId,uint flags,IntPtr token,out IntPtr native);
+    internal static string LocalAppData()
+    {
+        Guid folder=new Guid("f1b32785-6fba-4fcf-9d55-7b8e7f157091");
+        IntPtr native=IntPtr.Zero;
+        int hr=SHGetKnownFolderPath(ref folder,0,IntPtr.Zero,out native);
+        try
+        {
+            if(hr<0)Marshal.ThrowExceptionForHR(hr);
+            string root=Marshal.PtrToStringUni(native);
+            if(String.IsNullOrWhiteSpace(root)||root.Length<3||!Char.IsLetter(root[0])||
+               root[1]!=':'||(root[2]!='\\'&&root[2]!='/')||
+               root.IndexOf('"')>=0||root.IndexOf('%')>=0||
+               root.IndexOf('\r')>=0||root.IndexOf('\n')>=0)
+                throw new InvalidDataException("Sensor LocalAppData native identity unavailable.");
+            return Path.GetFullPath(root);
+        }
+        finally{if(native!=IntPtr.Zero)Marshal.FreeCoTaskMem(native);}
+    }
+}
+
 internal static class TaskbarMonitorSensorSupervisor
 {
     static class ChildJobContainment
@@ -469,7 +494,7 @@ internal static class TaskbarMonitorSensorSupervisor
 
         string assemblyPath=Assembly.GetExecutingAssembly().Location;
         string baseDirectory=Path.GetDirectoryName(assemblyPath);
-        string localData=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string localData=SensorWindowsFolders.LocalAppData();
         if(String.IsNullOrWhiteSpace(assemblyPath)||!Path.IsPathRooted(assemblyPath)||
            String.IsNullOrWhiteSpace(baseDirectory)||!Path.IsPathRooted(baseDirectory)||
            String.IsNullOrWhiteSpace(localData)||!Path.IsPathRooted(localData))return false;
@@ -724,7 +749,7 @@ internal static class TaskbarMonitorSensorSupervisor
 
     static int StorageContractSelfTest()
     {
-        string dir=Path.Combine(Path.GetTempPath(),"tbme_storage_contract_"+Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+        string dir=Path.Combine(SensorWindowsFolders.LocalAppData(),"Temp","tbme_storage_contract_"+Guid.NewGuid().ToString("N"));
         string path=Path.Combine(dir,"storage.json");
         try
         {
