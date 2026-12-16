@@ -30,9 +30,9 @@ internal static class InstallerWindowsFolders
     [DllImport("shell32.dll",ExactSpelling=true)]
     private static extern int SHGetKnownFolderPath(ref Guid folderId,uint flags,IntPtr token,out IntPtr native);
 
-    internal static string LocalAppData()
+    private static string Resolve(string guid)
     {
-        Guid folder=new Guid("f1b32785-6fba-4fcf-9d55-7b8e7f157091");
+        Guid folder=new Guid(guid);
         IntPtr native=IntPtr.Zero;
         int hr=SHGetKnownFolderPath(ref folder,0,IntPtr.Zero,out native);
         try
@@ -43,7 +43,7 @@ internal static class InstallerWindowsFolders
                root[1]!=':'||(root[2]!='\\'&&root[2]!='/')||
                root.IndexOf('"')>=0||root.IndexOf('%')>=0||
                root.IndexOf('\r')>=0||root.IndexOf('\n')>=0)
-                throw new InvalidDataException("Installer LocalAppData known folder is not a literal absolute path.");
+                throw new InvalidDataException("Installer known-folder path is not a literal absolute drive path.");
             return Path.GetFullPath(root);
         }
         finally
@@ -51,6 +51,31 @@ internal static class InstallerWindowsFolders
             if(native!=IntPtr.Zero)Marshal.FreeCoTaskMem(native);
         }
     }
+    internal static string LocalAppData() {return Resolve("f1b32785-6fba-4fcf-9d55-7b8e7f157091");}
+    internal static string ProgramFiles() {return Resolve("905e63b6-c1bf-494e-b29c-65b732d3d21a");}
+    internal static string System() {return Resolve("1ac14e77-02e7-4e5d-b744-2eb1ae5198b7");}
+
+    // Default user-local temp directory selected from native Windows identity,
+    // not environment TEMP/TMP, process PATH or an arbitrary caller path.
+    internal static string UserTempRoot()
+    {
+        string root=Path.Combine(LocalAppData(),"Temp");
+        Directory.CreateDirectory(root);
+        return root;
+    }
+    private static string RequireSystemExecutable(string executable)
+    {
+        if(executable!="cmd.exe" && executable!="powershell.exe")
+            throw new InvalidDataException("Unapproved system process.");
+        string path=executable=="cmd.exe"?
+            Path.Combine(System(),"cmd.exe"):
+            Path.Combine(System(),"WindowsPowerShell","v1.0","powershell.exe");
+        if(!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new FileNotFoundException("Protected system executable unavailable.",path);
+        return path;
+    }
+    internal static string CmdExe() {return RequireSystemExecutable("cmd.exe");}
+    internal static string WindowsPowerShell() {return RequireSystemExecutable("powershell.exe");}
 }
 
 internal static partial class SetupProgram
@@ -136,7 +161,7 @@ internal static partial class SetupProgram
     static int ElevatedHelper(string helper,string args,int timeoutMs)
     {
         ProcessStartInfo psi=new ProcessStartInfo();
-        psi.FileName="powershell.exe";
+        psi.FileName=InstallerWindowsFolders.WindowsPowerShell();
         psi.Arguments="-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \""+helper+"\" "+args;
         psi.UseShellExecute=true;
         psi.Verb="runas";
@@ -402,7 +427,7 @@ internal static partial class SetupProgram
 
     static string PrepareSensorPayload()
     {
-        string payload=Path.Combine(Path.GetTempPath(),"tbme_setup_"+Guid.NewGuid().ToString("N"));
+        string payload=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_setup_"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(payload);
         Extract("Payload.TaskbarMonitorSensorBroker.exe",Path.Combine(payload,"TaskbarMonitorSensorBroker.exe"));
         Extract("Payload.TaskbarMonitorSensorSupervisor.exe",Path.Combine(payload,"TaskbarMonitorSensorSupervisor.exe"));
@@ -481,7 +506,7 @@ internal static partial class SetupProgram
         outcome=null;
         try
         {
-            string sensorRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"TaskbarMonitorEnhanced","SensorBroker");
+            string sensorRoot=Path.Combine(InstallerWindowsFolders.ProgramFiles(),"TaskbarMonitorEnhanced","SensorBroker");
             string broker=Path.Combine(sensorRoot,"TaskbarMonitorSensorBroker.exe");
             string supervisor=Path.Combine(sensorRoot,"TaskbarMonitorSensorSupervisor.exe");
             string statePath=Path.Combine(AppRoot,"sensor_supervisor_state.json");
@@ -694,6 +719,26 @@ internal static partial class SetupProgram
         return sensorOutcome;
     }
 
+    // Construct only the fixed user-local cleanup helper command. The caller
+    // cannot select a different interpreter or a foreign script; no launch here.
+    internal static ProcessStartInfo BuildOwnedCleanupStartInfo(string cleanup)
+    {
+        string root=InstallerWindowsFolders.UserTempRoot();
+        if(String.IsNullOrWhiteSpace(cleanup))throw new InvalidDataException("Missing cleanup identity.");
+        string full=Path.GetFullPath(cleanup);
+        string parent=Path.GetDirectoryName(full);
+        string leaf=Path.GetFileName(full);
+        if(!String.Equals(parent,root,StringComparison.OrdinalIgnoreCase)||
+           !Regex.IsMatch(leaf,@"\Atbme_cleanup_[0-9a-f]{32}\.cmd\z",RegexOptions.CultureInvariant))
+            throw new InvalidDataException("Cleanup must be the owned native-temp script identity.");
+        ProcessStartInfo psi=new ProcessStartInfo(InstallerWindowsFolders.CmdExe(),
+            "/D /V:OFF /C \""+full+"\"");
+        psi.UseShellExecute=false;
+        psi.CreateNoWindow=true;
+        psi.WorkingDirectory=root;
+        return psi;
+    }
+
     static void Uninstall(bool quiet)
     {
         if(!quiet){
@@ -705,7 +750,7 @@ internal static partial class SetupProgram
 
         StopProcess("TaskbarMonitorEnhanced");
 
-        string payload=Path.Combine(Path.GetTempPath(),"tbme_uninstall_"+Guid.NewGuid().ToString("N"));
+        string payload=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_uninstall_"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(payload);
         string helper=Path.Combine(payload,"TBME_Setup_Elevated_Helper.ps1");
         Extract("Payload.TBME_Setup_Elevated_Helper.ps1",helper);
@@ -726,15 +771,16 @@ internal static partial class SetupProgram
         try{File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),"Taskbar Monitor Enhanced Startup Recovery.lnk"));}catch{}
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey,false);
 
-        string cleanup=Path.Combine(Path.GetTempPath(),"tbme_cleanup_"+Guid.NewGuid().ToString("N")+".cmd");
-        File.WriteAllText(cleanup,
-          "@echo off\r\nping 127.0.0.1 -n 4 >nul\r\nrmdir /s /q \""+AppRoot+"\"\r\ndel /q \"%~f0\"\r\n",
-          Encoding.ASCII);
-        ProcessStartInfo psi=new ProcessStartInfo("cmd.exe","/c \""+cleanup+"\"");
+        string cleanup=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_cleanup_"+Guid.NewGuid().ToString("N")+".cmd");
+        // Refuse to overwrite any existing file or reparse link at the random leaf.
+        using(FileStream fs=new FileStream(cleanup,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+        using(StreamWriter sw=new StreamWriter(fs,Encoding.ASCII))
+            sw.Write("@echo off\r\nping 127.0.0.1 -n 4 >nul\r\nrmdir /s /q \""+AppRoot+"\"\r\ndel /q \"%~f0\"\r\n");
+        ProcessStartInfo psi=BuildOwnedCleanupStartInfo(cleanup);
         psi.UseShellExecute=false;psi.CreateNoWindow=true;
         // R108: background cmd must not inherit AppRoot as its working directory.
         // Otherwise its rmdir of AppRoot can fail although Uninstall.exe exits zero.
-        psi.WorkingDirectory=Path.GetTempPath();
+        psi.WorkingDirectory=InstallerWindowsFolders.UserTempRoot();
         Process.Start(psi);
 
         if(!quiet)
