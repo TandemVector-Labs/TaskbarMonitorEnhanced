@@ -145,6 +145,51 @@ try {
         if(-not $denied){throw ('FOREIGN_CLEANUP_EXECUTION_ADMITTED '+$bad)}
     }
     Write-Output 'TBME_NATIVE_FIXED_EXECUTABLES_CLEANUP_SPEC_NEGATIVE_PASS NO_PROCESS_LAUNCH'
+    # The hosted-only upgrade diagnostic may be enabled by runner variables,
+    # but can never write a file underneath an arbitrary RUNNER_TEMP override.
+    $diagMethod=$setupType.GetMethod('WriteHostedUpgradeFailure',$flags)
+    if(!$diagMethod){throw 'HOSTED_DIAGNOSTIC_METHOD_MISSING'}
+    $fixture=Join-Path $nativeTemp ('tbme-diag-env-poison-'+[Guid]::NewGuid().ToString('N'))
+    if([IO.Directory]::Exists($fixture)){throw 'DIAG_TEMP_FIXTURE_COLLISION'}
+    $receipt=Join-Path $fixture 'TBME_R126_STABLE_UPDATE'
+    [void][IO.Directory]::CreateDirectory($receipt)
+    $sentinel=Join-Path $receipt 'FOREIGN_USER_BYTES_KEEP'
+    [IO.File]::WriteAllText($sentinel,'FOREIGN_STAYS_PRIVATE',[Text.Encoding]::UTF8)
+    try {
+    $tempPrior=[Environment]::GetEnvironmentVariable('RUNNER_TEMP','Process')
+    $phasePrior=[Environment]::GetEnvironmentVariable('TBME_UPDATE_DIAGNOSTIC_PHASE','Process')
+    $stderrOriginal=[Console]::Error
+    $stderrCapture=New-Object IO.StringWriter
+    try {
+        [Environment]::SetEnvironmentVariable('RUNNER_TEMP',$fixture,'Process')
+        [Environment]::SetEnvironmentVariable('TBME_UPDATE_DIAGNOSTIC_PHASE','NEGATIVE_USER_EDIT','Process')
+        [Console]::SetError($stderrCapture)
+        $testException=[InvalidOperationException]::new('R129_TEST_ONLY_FAILURE')
+        $diagMethod.Invoke($null,[object[]]@($testException)) | Out-Null
+    }
+    finally {
+        [Console]::SetError($stderrOriginal)
+        [Environment]::SetEnvironmentVariable('RUNNER_TEMP',$tempPrior,'Process')
+        [Environment]::SetEnvironmentVariable('TBME_UPDATE_DIAGNOSTIC_PHASE',$phasePrior,'Process')
+        $diagnosticText=$stderrCapture.ToString()
+        $stderrCapture.Dispose()
+    }
+        if(-not $diagnosticText.Contains('R129_FAIL_CLOSED_DIAGNOSTIC') -or
+           -not $diagnosticText.Contains('TEST_PHASE=NEGATIVE_USER_EDIT') -or
+           -not $diagnosticText.Contains('R129_TEST_ONLY_FAILURE')){
+            throw 'HOSTED_CI_STDERR_DIAGNOSTIC_NOT_PRESERVED'
+        }
+        if([IO.File]::Exists((Join-Path $receipt 'R129_DIAG_NEGATIVE_USER_EDIT.txt')) -or
+           [IO.File]::ReadAllText($sentinel,[Text.Encoding]::UTF8) -cne 'FOREIGN_STAYS_PRIVATE'){
+            throw 'HOSTED_ENV_PATH_INJECTION_CREATED_OR_CHANGED_FOREIGN_FILE'
+        }
+        Write-Output 'TBME_HOSTED_DIAGNOSTIC_STDERR_ONLY_ENV_POISON_PASS NO_ARBITRARY_FILE'
+    }
+    finally {
+        if([IO.Directory]::Exists($fixture)){
+            [IO.Directory]::Delete($fixture,$true)
+        }
+    }
     Write-Output 'TBME_NATIVE_KNOWNFOLDER_ENV_POISON_PASS Cases=5 MAIN_ROOT_SETUP_ROOT_FIXED_NO_PROCESS_LAUNCH'
 } finally {
     foreach($key in $keys){

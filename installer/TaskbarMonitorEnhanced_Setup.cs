@@ -956,21 +956,18 @@ internal static partial class SetupProgram
             string phase=Environment.GetEnvironmentVariable("TBME_UPDATE_DIAGNOSTIC_PHASE")??"";
             if(phase!="NEGATIVE_USER_EDIT" && phase!="POSITIVE_OFFICIAL_STABLE" &&
                phase!="IDEMPOTENT" && phase!="DOWNGRADE")return;
-            string temp=Environment.GetEnvironmentVariable("RUNNER_TEMP")??"";
-            if(String.IsNullOrWhiteSpace(temp))return;
-            string evidence=Path.Combine(Path.GetFullPath(temp),"TBME_R126_STABLE_UPDATE");
-            if(!Directory.Exists(evidence))return;
-            string file=Path.Combine(evidence,"R129_DIAG_"+phase+".txt");
-            using(FileStream output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            using(StreamWriter writer=new StreamWriter(output,new UTF8Encoding(false)))
-            {
-                writer.WriteLine("R129_FAIL_CLOSED_DIAGNOSTIC");
-                writer.WriteLine("TEST_PHASE="+phase);
-                writer.WriteLine("GIT_SHA="+Environment.GetEnvironmentVariable("GITHUB_SHA"));
-                writer.WriteLine("EXCEPTION="+ex.GetType().FullName);
-                writer.WriteLine(ex.ToString().Substring(0,Math.Min(12000,ex.ToString().Length)));
-                writer.Flush();
-            }
+            // GitHub-hosted CI owns its log stream, not a caller-supplied
+            // RUNNER_TEMP destination. Preserve failure diagnostics without
+            // creating files outside the product's established user folders.
+            string message=(ex.Message??"").Replace('\r',' ').Replace('\n',' ');
+            if(message.Length>512)message=message.Substring(0,512);
+            Console.Error.WriteLine(
+                "R129_FAIL_CLOSED_DIAGNOSTIC"+
+                " TEST_PHASE="+phase+
+                " GIT_SHA="+Environment.GetEnvironmentVariable("GITHUB_SHA")+
+                " EXCEPTION="+ex.GetType().FullName+
+                " HRESULT="+ex.HResult.ToString(CultureInfo.InvariantCulture)+
+                " MESSAGE="+message);
         }
         catch{} // Diagnostic must never change Setup's failure/rollback behavior.
     }
