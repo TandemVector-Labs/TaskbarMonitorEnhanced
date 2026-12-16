@@ -173,4 +173,33 @@ foreach($fixture in $brokerNegative){
 }
 Expect-BuildRejected '--unsupported-mode'
 $cases++
+# A caller-provided LOCALAPPDATA/TEMP must not redirect broker output or
+# temporary negative-fixture paths, even when the installed identity is fixed.
+$nativeFolderType=$supervisorAssembly.GetType('SensorWindowsFolders',$true)
+$nativeFolderMethod=$nativeFolderType.GetMethod('LocalAppData',$flags)
+if(!$nativeFolderMethod){throw 'SENSOR_NATIVE_ROOT_METHOD_MISSING'}
+$previousLocal=[Environment]::GetEnvironmentVariable('LOCALAPPDATA','Process')
+$previousTemp=[Environment]::GetEnvironmentVariable('TEMP','Process')
+$previousTmp=[Environment]::GetEnvironmentVariable('TMP','Process')
+try {
+    foreach($name in @('LOCALAPPDATA','TEMP','TMP')){
+        [Environment]::SetEnvironmentVariable($name,'Z:\TBME_SENSOR_ENV_POISON','Process')
+    }
+    $observed=[string]$nativeFolderMethod.Invoke($null,[object[]]@())
+    if(-not [string]::Equals([IO.Path]::GetFullPath($observed),[IO.Path]::GetFullPath($localData),[StringComparison]::OrdinalIgnoreCase)){
+        throw 'SENSOR_NATIVE_ROOT_REDIRECTED_BY_PROCESS_ENV'
+    }
+    if(!(Parse-Supervisor -Vector ([string[]]@())) -or
+        -not [string]::Equals([string]$cpuField.GetValue($null),$expectedCpu,[StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals([string]$gpuField.GetValue($null),$expectedGpu,[StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals([string]$storageField.GetValue($null),$expectedStorage,[StringComparison]::OrdinalIgnoreCase)){
+        throw 'SENSOR_BROKER_OUTPUT_ENV_REDIRECT'
+    }
+    $cases+=2
+    'TBME_SENSOR_NATIVE_LOCALAPPDATA_ENV_POISON_PASS'
+} finally {
+    [Environment]::SetEnvironmentVariable('LOCALAPPDATA',$previousLocal,'Process')
+    [Environment]::SetEnvironmentVariable('TEMP',$previousTemp,'Process')
+    [Environment]::SetEnvironmentVariable('TMP',$previousTmp,'Process')
+}
 "TBME_SENSOR_LAUNCH_CONTRACT_PASS Cases=$cases"
