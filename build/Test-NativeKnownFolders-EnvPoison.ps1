@@ -51,6 +51,14 @@ try {
             throw ('KNOWNFOLDER_ENV_POISON_REDIRECT_'+$item.Method)
         }
     }
+    $fixtureType=$mainAssembly.GetType('TaskbarMonitorEnhanced.WorkspaceSelfTest',$true)
+    $fixtureRootMethod=$fixtureType.GetMethod('FixtureTempRoot',[Reflection.BindingFlags]'Static,NonPublic')
+    if($null -eq $fixtureRootMethod){throw 'WORKSPACE_NATIVE_TEMP_ROOT_CONTRACT_MISSING'}
+    $fixtureRoot=[string]$fixtureRootMethod.Invoke($null,[object[]]@())
+    if(-not [string]::Equals($fixtureRoot,(Join-Path $expectedLocal 'Temp'),[StringComparison]::OrdinalIgnoreCase)){
+        throw 'WORKSPACE_FIXTURE_TEMP_ENV_POISON_REDIRECT'
+    }
+    Write-Output 'TBME_WORKSPACE_NATIVE_SCRATCH_ENV_POISON_PASS'
     $setupAssembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($setup))
     $setupType=$setupAssembly.GetType('SetupProgram',$true)
     $property=$setupType.GetProperty('AppRoot',[Reflection.BindingFlags]'Static,NonPublic')
