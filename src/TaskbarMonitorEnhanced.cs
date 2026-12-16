@@ -95,6 +95,7 @@ namespace TaskbarMonitorEnhanced
         internal static string LocalAppData() {return Resolve("f1b32785-6fba-4fcf-9d55-7b8e7f157091");}
         internal static string ProgramFiles() {return Resolve("905e63b6-c1bf-494e-b29c-65b732d3d21a");}
         internal static string Windows() {return Resolve("f38bf404-1d43-42f2-9305-67de0b28fc23");}
+        internal static string Startup() {return Resolve("b97d20bb-f46a-4c97-ba10-5e3608430854");}
     }
 
     internal static class AppPaths
@@ -8066,7 +8067,7 @@ namespace TaskbarMonitorEnhanced
 
         public static string RecoveryShortcutPath
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),RecoveryShortcutFileName); }
+            get { return Path.Combine(WindowsFolderRoots.Startup(),RecoveryShortcutFileName); }
         }
 
         private static void CreateShortcut(string path,string target,string arguments)
