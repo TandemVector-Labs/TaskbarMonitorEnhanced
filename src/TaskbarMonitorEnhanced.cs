@@ -61,6 +61,13 @@ namespace TaskbarMonitorEnhanced
     // LOCALAPPDATA, ProgramFiles or windir value must not select executable roots.
     internal static class WindowsFolderRoots
     {
+        internal static string OwnedScratch()
+        {
+            string root=Path.Combine(LocalAppData(),"Temp");
+            Directory.CreateDirectory(root);
+            return root;
+        }
+
         [DllImport("shell32.dll", ExactSpelling=true)]
         private static extern int SHGetKnownFolderPath(ref Guid folderId,uint flags,IntPtr token,out IntPtr path);
 
@@ -1963,7 +1970,7 @@ namespace TaskbarMonitorEnhanced
             try
             {
                 string dllPath=Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                    WindowsFolderRoots.Windows(),
                     "System32",
                     "amdadlx64.dll"
                 );
@@ -7240,7 +7247,7 @@ namespace TaskbarMonitorEnhanced
         }
         public static int Run()
         {
-            string dir=Path.Combine(Path.GetTempPath(),"tbme_feature_contract_"+Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+            string dir=Path.Combine(WindowsFolderRoots.OwnedScratch(),"tbme_feature_contract_"+Guid.NewGuid().ToString("N"));
             string zip=Path.Combine(dir,"support.zip");
             try
             {
@@ -8196,7 +8203,7 @@ namespace TaskbarMonitorEnhanced
 
         public static int RunContractSelfTest()
         {
-            string dir=Path.Combine(Path.GetTempPath(),"tbme_startup_contract_"+Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+            string dir=Path.Combine(WindowsFolderRoots.OwnedScratch(),"tbme_startup_contract_"+Guid.NewGuid().ToString("N"));
             string target=Path.Combine(dir,"TaskbarMonitorEnhanced.exe");
             string shortcut=Path.Combine(dir,"recovery.lnk");
             try
@@ -10087,7 +10094,7 @@ namespace TaskbarMonitorEnhanced
                 if(!ShellUi.IsStartShellProcessName("SearchHost"))throw new Exception("SearchHost detector");
                 long recipe=Native.WS_EX_CONTROLPARENT|Native.WS_EX_LAYERED|Native.WS_EX_COMPOSITED|Native.WS_EX_TOOLWINDOW|Native.WS_EX_NOACTIVATE;
                 if(recipe!=0x0A090080L)throw new Exception("R07 interactive noactivate exstyle recipe");
-                string atomicDir=Path.Combine(Path.GetTempPath(),"tbme_atomic_selftest_"+Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+                string atomicDir=Path.Combine(WindowsFolderRoots.OwnedScratch(),"tbme_atomic_selftest_"+Guid.NewGuid().ToString("N"));
                 string atomicFile=Path.Combine(atomicDir,"config.json");
                 string atomicBackup=Path.Combine(atomicDir,"config.json.bak");
                 try
@@ -10103,7 +10110,7 @@ namespace TaskbarMonitorEnhanced
                 if(UpdateManager.IsStrictSha256Digest("sha256:"+new string('A',63)))throw new Exception("strict sha256 short");
                 if(UpdateManager.IsStrictSha256Digest("sha256:"+new string('G',64)))throw new Exception("strict sha256 nonhex");
                 if(UpdateManager.ExpectedSetupAssetName("1.2.3")!="TaskbarMonitorEnhanced_Setup_1.2.3.exe")throw new Exception("strict setup asset name");
-                string healDir=Path.Combine(Path.GetTempPath(),"tbme_heal_selftest_"+Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture));
+                string healDir=Path.Combine(WindowsFolderRoots.OwnedScratch(),"tbme_heal_selftest_"+Guid.NewGuid().ToString("N"));
                 string healInstall=Path.Combine(healDir,"install_state.json");
                 string healState=Path.Combine(healDir,"sensor_supervisor_state.json");
                 try
