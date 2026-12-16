@@ -59,6 +59,13 @@ try {
         throw 'WORKSPACE_FIXTURE_TEMP_ENV_POISON_REDIRECT'
     }
     Write-Output 'TBME_WORKSPACE_NATIVE_SCRATCH_ENV_POISON_PASS'
+    $scratchMethod=$folderType.GetMethod('OwnedScratch',$flags)
+    if($null -eq $scratchMethod){throw 'APP_OWNED_SCRATCH_METHOD_MISSING'}
+    $scratch=[string]$scratchMethod.Invoke($null,[object[]]@())
+    if(-not [string]::Equals($scratch,(Join-Path $expectedLocal 'Temp'),[StringComparison]::OrdinalIgnoreCase)){
+        throw 'APP_OWNED_SCRATCH_ENV_POISON_REDIRECT'
+    }
+    Write-Output 'TBME_APP_NATIVE_SCRATCH_ENV_POISON_PASS'
     $setupAssembly=[Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($setup))
     $setupType=$setupAssembly.GetType('SetupProgram',$true)
     $property=$setupType.GetProperty('AppRoot',[Reflection.BindingFlags]'Static,NonPublic')
