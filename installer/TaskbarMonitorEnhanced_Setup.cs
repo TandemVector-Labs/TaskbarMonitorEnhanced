@@ -8,6 +8,7 @@ using System.IO;
 using System.Globalization;
 using System.IO.Compression;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,6 +24,34 @@ using Microsoft.Win32;
 [assembly: AssemblyVersion("1.7.2.0")]
 [assembly: AssemblyFileVersion("1.7.2.0")]
 [assembly: AssemblyInformationalVersion("1.7.2+r155")]
+
+internal static class InstallerWindowsFolders
+{
+    [DllImport("shell32.dll",ExactSpelling=true)]
+    private static extern int SHGetKnownFolderPath(ref Guid folderId,uint flags,IntPtr token,out IntPtr native);
+
+    internal static string LocalAppData()
+    {
+        Guid folder=new Guid("f1b32785-6fba-4fcf-9d55-7b8e7f157091");
+        IntPtr native=IntPtr.Zero;
+        int hr=SHGetKnownFolderPath(ref folder,0,IntPtr.Zero,out native);
+        try
+        {
+            if(hr<0)Marshal.ThrowExceptionForHR(hr);
+            string root=Marshal.PtrToStringUni(native);
+            if(String.IsNullOrWhiteSpace(root)||root.Length<3||!Char.IsLetter(root[0])||
+               root[1]!=':'||(root[2]!='\\'&&root[2]!='/')||
+               root.IndexOf('"')>=0||root.IndexOf('%')>=0||
+               root.IndexOf('\r')>=0||root.IndexOf('\n')>=0)
+                throw new InvalidDataException("Installer LocalAppData known folder is not a literal absolute path.");
+            return Path.GetFullPath(root);
+        }
+        finally
+        {
+            if(native!=IntPtr.Zero)Marshal.FreeCoTaskMem(native);
+        }
+    }
+}
 
 internal static partial class SetupProgram
 {
@@ -63,7 +92,7 @@ internal static partial class SetupProgram
       "Payload.TaskbarMonitorEnhanced_Setup.cs"
     };
 
-    static string AppRoot { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),AppFolder); } }
+    static string AppRoot { get { return Path.Combine(InstallerWindowsFolders.LocalAppData(),AppFolder); } }
     static string AppExe { get { return Path.Combine(AppRoot,"TaskbarMonitorEnhanced.exe"); } }
     static string SensorResultPath { get { return Path.Combine(AppRoot,"Logs","sensor_install_result.json"); } }
     static string MainLaunchMode="PENDING";
