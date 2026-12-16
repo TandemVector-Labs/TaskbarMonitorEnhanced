@@ -773,9 +773,12 @@ internal static partial class SetupProgram
 
         string cleanup=Path.Combine(InstallerWindowsFolders.UserTempRoot(),"tbme_cleanup_"+Guid.NewGuid().ToString("N")+".cmd");
         // Refuse to overwrite any existing file or reparse link at the random leaf.
+        string delayExe=Path.Combine(InstallerWindowsFolders.System(),"PING.EXE");
+        if(!File.Exists(delayExe)||(File.GetAttributes(delayExe)&FileAttributes.ReparsePoint)!=0)
+            throw new FileNotFoundException("Owned Windows delay tool missing.",delayExe);
         using(FileStream fs=new FileStream(cleanup,FileMode.CreateNew,FileAccess.Write,FileShare.None))
         using(StreamWriter sw=new StreamWriter(fs,Encoding.ASCII))
-            sw.Write("@echo off\r\nping 127.0.0.1 -n 4 >nul\r\nrmdir /s /q \""+AppRoot+"\"\r\ndel /q \"%~f0\"\r\n");
+            sw.Write("@echo off\r\n\""+delayExe+"\" 127.0.0.1 -n 4 >nul\r\nrmdir /s /q \""+AppRoot+"\"\r\ndel /q \"%~f0\"\r\n");
         ProcessStartInfo psi=BuildOwnedCleanupStartInfo(cleanup);
         psi.UseShellExecute=false;psi.CreateNoWindow=true;
         // R108: background cmd must not inherit AppRoot as its working directory.
