@@ -134,11 +134,11 @@ try {
     $owned=Join-Path $fixture 'owned-removal.lnk'
     $method.Invoke($null,[object[]]@([string]$owned,[string]$target,[string]'',[string]'owned synthetic')) | Out-Null
     if(-not [IO.File]::Exists($owned)){throw 'OWNED_SHORTCUT_FIXTURE_NOT_CREATED'}
-    if(-not [bool]$delete.Invoke($null,[object[]]@([string]$owned,[string]$target,[string]''))
-        -or [IO.File]::Exists($owned)){throw 'OWNED_SHORTCUT_NOT_REMOVED'}
+    $ownedRemoved=[bool]$delete.Invoke($null,[object[]]@([string]$owned,[string]$target,[string]''))
+    if((-not $ownedRemoved) -or [IO.File]::Exists($owned)){throw 'OWNED_SHORTCUT_NOT_REMOVED'}
     $checks+=1
-    if([bool]$delete.Invoke($null,[object[]]@([string]$foreign,[string]$target,[string]''))
-        -or (Digest $foreign) -cne $foreignHash){throw 'FOREIGN_SHORTCUT_WRONGFULLY_REMOVED'}
+    $foreignRemoved=[bool]$delete.Invoke($null,[object[]]@([string]$foreign,[string]$target,[string]''))
+    if($foreignRemoved -or (Digest $foreign) -cne $foreignHash){throw 'FOREIGN_SHORTCUT_WRONGFULLY_REMOVED'}
     $checks+=1
     $known=$assembly.GetType('InstallerWindowsFolders',$true)
     $folderExpected=@(
